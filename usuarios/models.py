@@ -21,6 +21,8 @@ from .validators import (
     validar_nombre_persona,
     validar_rut,
     validar_telefono_cl,
+    separar_rut,
+    validar_rut_partes,
 )
 
 TIPO_CUENTA_CHOICES = [
@@ -172,6 +174,25 @@ class VerificacionPublicador(EmbeddedModel):
             }
             if errores_reales:
                 raise ValidationError(errores_reales)
+
+    @property
+    def rut_numero(self) -> int | None:
+        try:
+            partes = separar_rut(self.rut) if self.rut else None
+            return partes[0] if partes else None
+        except ValidationError:
+            return None
+
+    @property
+    def rut_dv(self) -> str | None:
+        try:
+            partes = separar_rut(self.rut) if self.rut else None
+            return partes[1] if partes else None
+        except ValidationError:
+            return None
+
+    def set_rut_partes(self, numero: int, dv: str) -> None:
+        self.rut = validar_rut_partes(numero, dv)
 
 
 class Creador(EmbeddedModel):

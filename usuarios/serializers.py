@@ -1,6 +1,8 @@
 from bson import ObjectId
 from rest_framework import serializers
 from .permissions import puede_publicar
+from django.core.exceptions import ValidationError as DjangoValidationError
+from .validators import separar_rut, validar_rut_partes
 from .models import (
     Taxonomia,
     TaxonomiaRef,
@@ -21,6 +23,30 @@ class TaxonomiaRefSerializer(serializers.Serializer):
         if not ObjectId.is_valid(value):
             raise serializers.ValidationError("taxonomia_id debe ser un ObjectId válido.")
         return ObjectId(value)
+
+class RutSerializer(serializers.Serializer):
+    numero = serializers.IntegerField(min_value=1000000, max_value=99999999)
+    dv = serializers.CharField(max_length=1)
+
+    def validate(self, attrs):
+        try:
+            rut_completo = validar_rut_partes(attrs["numero"], attrs["dv"])
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({"rut": exc.messages})
+        
+        attrs["dv"] = attrs["dv"].strip().upper()
+        attrs["rut_completo"] = rut_completo
+        return attrs
+
+    def to_representation(self, instance):
+        if isinstance(instance, str):
+            try:
+                partes = separar_rut(instance)
+                if partes:
+                    return {"numero": partes[0], "dv": partes[1]}
+            except DjangoValidationError:
+                pass
+        return super().to_representation(instance)
 
 class DatosPersonaSerializer(serializers.Serializer):
     nombres = serializers.CharField(max_length=100)
