@@ -7,6 +7,10 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from .services import (
+    CredencialesInvalidas,
+    DemasiadosIntentos,
+    ServicioAutenticacionNoDisponible,
+    iniciar_sesion_firebase,
     ActividadNoDisponible,
     ArchivoInvalido,
     InscripcionNoEncontrada,
@@ -25,6 +29,10 @@ from django.db.models import Q
 from django.utils import timezone
 from .geo import distancia_aproximada_km
 from .validators import limpiar_espacios
+from django.db import IntegrityError
+from pymongo.errors import DuplicateKeyError
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.throttling import AnonRateThrottle
 from .models import (
     DatosEntidad,
     DatosPersona,
@@ -47,7 +55,8 @@ from .serializers import (
     PerfilUpdateSerializer,
     RegistroUsuarioSerializer,
     ActividadSerializer,
-    ProximidadSerializer
+    ProximidadSerializer,
+    LoginSerializer,
 )
 from .services import ArchivoInvalido, subir_imagen
 
@@ -67,15 +76,33 @@ def respuestas_http(especificas=None):
     return {**RESPUESTAS_HTTP_COMUNES, **especificas}
 
 
-def guardar_usuario_o_responder(usuario: Usuario, status_code: int = status.HTTP_200_OK) -> Response:
-    """Guarda el usuario manejando errores de validación del modelo y devuelve la respuesta serializada."""
+def guardar_usuario_o_responder(
+    usuario: Usuario, status_code: int = status.HTTP_200_OK, mensaje: str | None = None
+) -> Response:
     try:
         usuario.save()
     except DjangoValidationError as exc:
         detalle = exc.message_dict if hasattr(exc, "message_dict") else {"detail": exc.messages}
         return Response(detalle, status=status.HTTP_400_BAD_REQUEST)
+    except (IntegrityError, DuplicateKeyError):
+        return Response(
+            {"detail": "El correo o el teléfono ya está asociado a otra cuenta."},
+            status=status.HTTP_409_CONFLICT,
+        )
 
-    return Response(PerfilConsultaSerializer(usuario).data, status=status_code)
+    datos = PerfilConsultaSerializer(usuario).data
+    if mensaje:
+        datos = {**datos, "mensaje": mensaje}
+    return Response(datos, status=status_code)
+
+
+def _telefono_en_uso(telefono: str, excluir_pk=None) -> bool:
+    if not telefono:
+        return False
+    consulta = Usuario.objects.filter(telefono=telefono)
+    if excluir_pk is not None:
+        consulta = consulta.exclude(pk=excluir_pk)
+    return consulta.exists()
 
 
 def construir_submodelos_registro(data: dict) -> tuple[DatosPersona | None, DatosEntidad | None]:
@@ -120,6 +147,80 @@ def aplicar_cambios_perfil(usuario: Usuario, data: dict) -> None:
 
     if usuario.datos_entidad and "razon_social" in data:
         usuario.datos_entidad.razon_social = data["razon_social"]
+
+
+MENSAJE_LOGIN_FALLIDO = "No fue posible iniciar sesión. Verifica tus datos e inténtalo nuevamente."
+
+class LoginRateThrottle(AnonRateThrottle):
+    scope = "login"
+
+class LoginView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [LoginRateThrottle]
+
+    @extend_schema(
+        summary="Iniciar sesión",
+        description=(
+            "Verifica correo y contraseña con Firebase Auth. Si son correctos y la cuenta está activa, "
+            "devuelve el ID token, refresh token y el perfil. Ante cualquier fallo responde un mensaje genérico."
+        ),
+        request=LoginSerializer,
+        auth=[],
+        responses={
+            200: OpenApiResponse(description="200 OK: sesión autenticada (id_token, perfil, etc.)."),
+            400: OpenApiResponse(description="400 Bad Request: campos vacíos o correo inválido."),
+            401: OpenApiResponse(description="401 Unauthorized: fallo genérico (no revela si el correo existe)."),
+            403: OpenApiResponse(description="403 Forbidden: credenciales válidas pero registro incompleto."),
+            429: OpenApiResponse(description="429 Too Many Requests: demasiados intentos."),
+            503: OpenApiResponse(description="503 Service Unavailable: Firebase Auth no responde."),
+        },
+    )
+    def post(self, request):
+        serializer = LoginSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        correo = serializer.validated_data["correo"].strip().lower()
+        password = serializer.validated_data["password"]
+
+        try:
+            datos = iniciar_sesion_firebase(correo, password)
+        except CredencialesInvalidas:
+            return Response({"detail": MENSAJE_LOGIN_FALLIDO}, status=status.HTTP_401_UNAUTHORIZED)
+        except DemasiadosIntentos:
+            return Response(
+                {"detail": "Demasiados intentos. Espera unos minutos antes de volver a intentarlo."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        except ServicioAutenticacionNoDisponible:
+            return Response(
+                {"detail": "El servicio de inicio de sesión no está disponible. Inténtalo más tarde."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        usuario = Usuario.objects.filter(firebase_uid=datos["localId"]).first()
+
+        if usuario is None:
+            return Response(
+                {
+                    "detail": "Tu registro está incompleto. Completa el registro para continuar.",
+                    "codigo": "perfil_incompleto",
+                    "id_token": datos["idToken"],
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if not usuario.is_active:
+            return Response({"detail": MENSAJE_LOGIN_FALLIDO}, status=status.HTTP_401_UNAUTHORIZED)
+
+        return Response(
+            {
+                "token_type": "Bearer",
+                "id_token": datos["idToken"],
+                "refresh_token": datos.get("refreshToken", ""),
+                "expires_in": int(datos.get("expiresIn", 3600)),
+                "perfil": PerfilConsultaSerializer(usuario).data,
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class RegistroUsuarioView(APIView):

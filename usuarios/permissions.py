@@ -1,20 +1,36 @@
+from django.core.exceptions import ValidationError
 from rest_framework.permissions import BasePermission
 from .models import Usuario
+from .validators import calcular_edad
+
+EDAD_MINIMA_PUBLICAR = 18
+
+
+def puede_publicar(usuario) -> bool:
+    if not usuario or not getattr(usuario, "is_authenticated", False):
+        return False
+    if not getattr(usuario, "is_active", False):
+        return False
+
+    tipo = getattr(usuario, "tipo_cuenta", None)
+    if tipo == Usuario.TipoCuenta.PERSONA:
+        datos = getattr(usuario, "datos_persona", None)
+        if not datos:
+            return False
+        try:
+            edad = calcular_edad(datos.fecha_nacimiento)
+        except ValidationError:
+            return False
+        return edad is not None and edad >= EDAD_MINIMA_PUBLICAR
+
+    if tipo in (Usuario.TipoCuenta.EMPRESA, Usuario.TipoCuenta.INSTITUCION):
+        return bool(usuario.es_publicador)
+
+    return False
+
 
 class PuedePublicarActividad(BasePermission):
-    message = "Debes ser una persona o una organización autorizada (publicador) para crear actividades."
+    message = "Solo personas de 18 años o más y organizaciones autorizadas (publicadores) pueden crear actividades."
 
     def has_permission(self, request, view):
-        user = request.user
-        if not user or not user.is_authenticated:
-            return False
-        
-        # Las personas naturales (el modelo ya validó que son mayores de 18 al registrarse)
-        if user.tipo_cuenta == Usuario.TipoCuenta.PERSONA:
-            return True
-            
-        # Las organizaciones deben tener el rol de PUBLICADOR (o ADMIN)
-        if user.tipo_cuenta in (Usuario.TipoCuenta.EMPRESA, Usuario.TipoCuenta.INSTITUCION):
-            return user.es_publicador
-            
-        return False
+        return puede_publicar(request.user)

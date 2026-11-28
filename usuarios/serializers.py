@@ -1,5 +1,6 @@
 from bson import ObjectId
 from rest_framework import serializers
+from .permissions import puede_publicar
 from .models import (
     Taxonomia,
     TaxonomiaRef,
@@ -50,9 +51,10 @@ class RegistroUsuarioSerializer(serializers.Serializer):
 class PerfilConsultaSerializer(serializers.ModelSerializer):
     id = serializers.CharField(read_only=True, source="pk")
     foto_perfil = ImagenSerializer(read_only=True)
-    datos_persona = DatosPersonaSerializer(read_only=True) # <-- NUEVO
-    datos_entidad = DatosEntidadSerializer(read_only=True) # <-- NUEVO
+    datos_persona = DatosPersonaSerializer(read_only=True)
+    datos_entidad = DatosEntidadSerializer(read_only=True)
     habilidades_destacadas = serializers.SerializerMethodField()
+    puede_publicar_actividades = serializers.SerializerMethodField()
 
     class Meta:
         model = Usuario
@@ -68,6 +70,7 @@ class PerfilConsultaSerializer(serializers.ModelSerializer):
             "datos_persona",
             "datos_entidad",
             "habilidades_destacadas",
+            "puede_publicar_actividades",
             "fecha_registro",
         ]
         read_only_fields = fields
@@ -82,6 +85,9 @@ class PerfilConsultaSerializer(serializers.ModelSerializer):
             }
             for item in obj.datos_persona.habilidades
         ]
+
+    def get_puede_publicar_actividades(self, obj) -> bool:
+        return puede_publicar(obj)
 
 class PerfilUpdateSerializer(serializers.Serializer):
     nombre_mostrar = serializers.CharField(max_length=100, required=False)
@@ -239,3 +245,8 @@ class ProximidadSerializer(serializers.Serializer):
     longitud = serializers.FloatField(min_value=-180, max_value=180)
     radio_km = serializers.FloatField(min_value=0.5, max_value=100, default=10)
     comuna = serializers.CharField(max_length=100, required=False, allow_blank=True)
+
+
+class LoginSerializer(serializers.Serializer):
+    correo = serializers.EmailField()
+    password = serializers.CharField(write_only=True, trim_whitespace=False)

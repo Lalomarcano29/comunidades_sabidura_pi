@@ -122,6 +122,9 @@ REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": [
         "rest_framework.renderers.JSONRenderer",
     ],
+    "DEFAULT_THROTTLE_RATES": {
+        "login": env("LOGIN_THROTTLE_RATE", default="10/min"),
+    },
 }
 
 # Comunicación entre Django y React
@@ -139,6 +142,10 @@ if _firebase_creds_raw:
     )
 else:
     FIREBASE_CREDENTIALS_FILE = ""
+
+# Web API Key del proyecto Firebase (Configuración del proyecto > General). Necesaria para
+# verificar correo/contraseña en POST /api/usuarios/login/.
+FIREBASE_WEB_API_KEY = env("FIREBASE_WEB_API_KEY", default="")
 
 FIREBASE_AUTH_CLOCK_SKEW_SECONDS = env.int("FIREBASE_AUTH_CLOCK_SKEW_SECONDS", default=10)
 FIREBASE_AUTH_CHECK_REVOKED = env.bool("FIREBASE_AUTH_CHECK_REVOKED", default=False)
