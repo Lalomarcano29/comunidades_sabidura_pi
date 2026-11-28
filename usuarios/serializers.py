@@ -216,3 +216,26 @@ class ActividadSerializer(serializers.Serializer):
                 raise serializers.ValidationError({"ubicacion": "Coordenadas geográficas fuera de rango."})
                 
         return attrs
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        ubicacion = data.get("ubicacion")
+        if ubicacion:
+            request = self.context.get("request")
+            usuario = getattr(request, "user", None)
+            usuario_pk = getattr(usuario, "pk", None)
+            es_creador = (
+                usuario_pk is not None
+                and instance.creador is not None
+                and str(instance.creador.usuario_id) == str(usuario_pk)
+            )
+            if not (es_creador or self.context.get("mostrar_ubicacion_exacta")):
+                data["ubicacion"] = {"comuna": ubicacion.get("comuna", "")}
+        return data
+
+
+class ProximidadSerializer(serializers.Serializer):
+    latitud = serializers.FloatField(min_value=-90, max_value=90)
+    longitud = serializers.FloatField(min_value=-180, max_value=180)
+    radio_km = serializers.FloatField(min_value=0.5, max_value=100, default=10)
+    comuna = serializers.CharField(max_length=100, required=False, allow_blank=True)

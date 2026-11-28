@@ -23,6 +23,8 @@ from bson import ObjectId
 from bson.errors import InvalidId
 from django.db.models import Q
 from django.utils import timezone
+from .geo import distancia_aproximada_km
+from .validators import limpiar_espacios
 from .models import (
     DatosEntidad,
     DatosPersona,
@@ -37,6 +39,7 @@ from .models import (
     Ubicacion,
     PuntoGeoJSON,
     Creador,
+    Inscripcion
 )
 from .serializers import (
     HabilidadesUpdateSerializer,
@@ -44,6 +47,7 @@ from .serializers import (
     PerfilUpdateSerializer,
     RegistroUsuarioSerializer,
     ActividadSerializer,
+    ProximidadSerializer
 )
 from .services import ArchivoInvalido, subir_imagen
 
@@ -360,18 +364,22 @@ class ActividadListCreateView(APIView):
 
     @extend_schema(
         summary="Listar catálogo de actividades",
-        description="Obtiene todas las actividades publicadas. Disponible para cualquier usuario autenticado.",
+        description="Obtiene todas las actividades publicadas. Admite filtro opcional ?comuna=. Disponible para cualquier usuario autenticado.",
         responses=respuestas_http({
             200: ActividadSerializer(many=True)
         })
     )
     def get(self, request):
-        # El catálogo solo debe mostrar las que están PUBLICADAS
         actividades = Actividad.objects.filter(
             estado=Actividad.Estado.PUBLICADA,
             horario__inicio__gt=timezone.now(),
         ).order_by("horario__inicio")
-        serializer = ActividadSerializer(actividades, many=True)
+
+        comuna = limpiar_espacios(request.query_params.get("comuna", ""))
+        if comuna:
+            actividades = [a for a in actividades if _misma_comuna(a, comuna)]
+
+        serializer = ActividadSerializer(actividades, many=True, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
 
     @extend_schema(
@@ -394,7 +402,14 @@ class ActividadListCreateView(APIView):
             detalle = exc.message_dict if hasattr(exc, "message_dict") else {"detail": exc.messages}
             return Response(detalle, status=status.HTTP_400_BAD_REQUEST)
 
-        return Response(ActividadSerializer(actividad).data, status=status.HTTP_201_CREATED)
+        datos = ActividadSerializer(actividad, context={"request": request}).data
+        return Response(
+            {
+                **datos,
+                "mensaje": f"La actividad «{actividad.titulo}» fue publicada correctamente.",
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class ActividadFotoView(APIView):
@@ -626,3 +641,55 @@ class ActividadInscripcionView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+def _misma_comuna(actividad, comuna: str) -> bool:
+    return bool(actividad.ubicacion) and (actividad.ubicacion.comuna or "").casefold() == comuna.casefold()
+
+
+class ActividadesCercanasView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Buscar actividades por proximidad (GPS)",
+        description="Recibe coordenadas del dispositivo sin almacenarlas y devuelve actividades cercanas en km enteros.",
+        request=ProximidadSerializer,
+        responses=respuestas_http({
+            200: ActividadSerializer(many=True),
+            400: OpenApiResponse(description="400 Bad Request: coordenadas o radio inválidos."),
+        }),
+    )
+    def post(self, request):
+        serializer = ProximidadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        datos = serializer.validated_data
+        lat, lng, radio = datos["latitud"], datos["longitud"], datos["radio_km"]
+        comuna = limpiar_espacios(datos.get("comuna", ""))
+
+        candidatas = Actividad.objects.filter(
+            estado=Actividad.Estado.PUBLICADA,
+            horario__inicio__gt=timezone.now(),
+        )
+        encontradas = []
+        for actividad in candidatas:
+            ubic = actividad.ubicacion
+            if not ubic or not ubic.geo_exacta or not ubic.geo_exacta.coordinates:
+                continue
+            if comuna and not _misma_comuna(actividad, comuna):
+                continue
+            a_lng, a_lat = ubic.geo_exacta.coordinates
+            km = distancia_aproximada_km(lat, lng, a_lat, a_lng)
+            if km <= radio:
+                encontradas.append((km, actividad))
+
+        encontradas.sort(key=lambda par: (par[0], par[1].horario.inicio))
+
+        resultado = ActividadSerializer(
+            [a for _, a in encontradas], many=True, context={"request": request}
+        ).data
+        for item, (km, _) in zip(resultado, encontradas):
+            item["distancia_aprox_km"] = km
+
+        respuesta = Response(resultado, status=status.HTTP_200_OK)
+        respuesta["Cache-Control"] = "no-store"
+        return respuesta
