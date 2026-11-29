@@ -11,6 +11,7 @@ export default function Perfil({ perfil, onPerfilActualizado }) {
   const foto = perfil.foto_perfil?.url;
   const biografia = perfil.biografia?.trim() || "";
   const persona = perfil.datos_persona;
+  const habilidades = perfil.habilidades_destacadas ?? [];
 
   async function guardarDatos(e) {
     e.preventDefault();
@@ -86,7 +87,6 @@ export default function Perfil({ perfil, onPerfilActualizado }) {
     setMensaje("");
     setEditando(true);
   }
-
   return (
     <main className="login-page">
       <div className="login-container">
@@ -114,7 +114,11 @@ export default function Perfil({ perfil, onPerfilActualizado }) {
               />
             </div>
 
-            <button type="submit" className="btn-secondary" disabled={guardando}>
+            <button
+              type="submit"
+              className="btn-secondary"
+              disabled={guardando}
+            >
               {guardando ? "Guardando fotografía…" : "Guardar fotografía"}
             </button>
           </form>
@@ -208,6 +212,20 @@ export default function Perfil({ perfil, onPerfilActualizado }) {
             </button>
           </>
         )}
+        <section className="perfil-habilidades" aria-labelledby="titulo-habilidades">
+          <h3 id="titulo-habilidades">Habilidades y oficios</h3>
+
+          {habilidades.length > 0 ? (
+            <ul>
+              {habilidades.map((habilidad) => (
+                <li key={habilidad.taxonomia_id}>{habilidad.nombre}</li>
+              ))}
+            </ul>
+          ) : (
+            <p>Aún no hay habilidades u oficios registrados.</p>
+          )}
+
+        </section>
 
         {mensaje && <p role="status">{mensaje}</p>}
       </div>
