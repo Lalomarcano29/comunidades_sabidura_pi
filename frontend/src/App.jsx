@@ -53,7 +53,7 @@ function App() {
     }
   };
   if (perfil) {
-    return <Perfil perfil={perfil} />;
+    return <Perfil perfil={perfil} onPerfilActualizado={setPerfil} />;
   }
   if (mostrarRegistro) {
     return <Registro onVolver={() => setMostrarRegistro(false)} />;
