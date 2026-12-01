@@ -1,11 +1,17 @@
 import { useState } from "react";
-import { actualizarMiPerfil, actualizarFotoPerfil } from "./api.js";
+import {
+  actualizarMiPerfil,
+  actualizarFotoPerfil,
+  actualizarHabilidadesPerfil,
+} from "./api.js";
 import { auth } from "./firebase.js";
 
 export default function Perfil({ perfil, onPerfilActualizado }) {
   const [editando, setEditando] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [mensaje, setMensaje] = useState("");
+  const [borradorHabilidades, setBorradorHabilidades] = useState(null);
+  const [nuevaHabilidad, setNuevaHabilidad] = useState("");
 
   const nombre = perfil.nombre_mostrar;
   const foto = perfil.foto_perfil?.url;
@@ -78,6 +84,68 @@ export default function Perfil({ perfil, onPerfilActualizado }) {
       setMensaje("Fotografía actualizada.");
     } catch (error) {
       setMensaje(`No se pudo actualizar la fotografía. ${error.message}`);
+    } finally {
+      setGuardando(false);
+    }
+  }
+  function abrirEditorHabilidades() {
+    setBorradorHabilidades([...habilidades]);
+    setNuevaHabilidad("");
+    setMensaje("");
+  }
+
+  function agregarHabilidad() {
+    const nombre = nuevaHabilidad.trim();
+    if (!nombre) return;
+
+    const repetida = borradorHabilidades.some(
+      (habilidad) =>
+        habilidad.nombre.trim().toLowerCase() === nombre.toLowerCase(),
+    );
+
+    if (repetida) {
+      setMensaje("Esa habilidad u oficio ya está en la lista.");
+      return;
+    }
+
+    const bytes = crypto.getRandomValues(new Uint8Array(12));
+    const taxonomia_id = Array.from(bytes, (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+
+    setBorradorHabilidades([...borradorHabilidades, { taxonomia_id, nombre }]);
+    setNuevaHabilidad("");
+    setMensaje("");
+  }
+
+  async function guardarHabilidades(e) {
+    e.preventDefault();
+    if (guardando) return;
+
+    if (nuevaHabilidad.trim()) {
+      setMensaje("Pulsa Agregar para incluir el nombre que escribiste.");
+      return;
+    }
+
+    const usuario = auth.currentUser;
+    if (!usuario) {
+      setMensaje("Vuelve a iniciar sesión para guardar las habilidades.");
+      return;
+    }
+
+    setGuardando(true);
+    setMensaje("");
+
+    try {
+      const perfilActualizado = await actualizarHabilidadesPerfil(
+        usuario,
+        borradorHabilidades,
+      );
+      onPerfilActualizado(perfilActualizado);
+      setBorradorHabilidades(null);
+      setMensaje("Habilidades y oficios guardados.");
+    } catch (error) {
+      setMensaje(`No se pudieron guardar los cambios. ${error.message}`);
     } finally {
       setGuardando(false);
     }
@@ -212,19 +280,98 @@ export default function Perfil({ perfil, onPerfilActualizado }) {
             </button>
           </>
         )}
-        <section className="perfil-habilidades" aria-labelledby="titulo-habilidades">
+        <section
+          className="perfil-habilidades"
+          aria-labelledby="titulo-habilidades"
+        >
           <h3 id="titulo-habilidades">Habilidades y oficios</h3>
 
-          {habilidades.length > 0 ? (
-            <ul>
-              {habilidades.map((habilidad) => (
-                <li key={habilidad.taxonomia_id}>{habilidad.nombre}</li>
-              ))}
-            </ul>
-          ) : (
-            <p>Aún no hay habilidades u oficios registrados.</p>
-          )}
+          {borradorHabilidades === null ? (
+            <>
+              {habilidades.length > 0 ? (
+                <ul>
+                  {habilidades.map((habilidad) => (
+                    <li key={habilidad.taxonomia_id}>{habilidad.nombre}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p>Aún no hay habilidades u oficios registrados.</p>
+              )}
 
+              {persona && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={abrirEditorHabilidades}
+                  disabled={guardando}
+                >
+                  Editar habilidades y oficios
+                </button>
+              )}
+            </>
+          ) : (
+            <form onSubmit={guardarHabilidades}>
+              <fieldset disabled={guardando}>
+                <legend>Editar habilidades y oficios</legend>
+
+                {borradorHabilidades.length > 0 && (
+                  <ul>
+                    {borradorHabilidades.map((habilidad, indice) => (
+                      <li key={habilidad.taxonomia_id}>
+                        {habilidad.nombre}{" "}
+                        <button
+                          type="button"
+                          aria-label={`Quitar ${habilidad.nombre}`}
+                          onClick={() =>
+                            setBorradorHabilidades(
+                              borradorHabilidades.filter(
+                                (_, i) => i !== indice,
+                              ),
+                            )
+                          }
+                        >
+                          Quitar
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                <div className="form-field">
+                  <label htmlFor="nueva-habilidad">Habilidad u oficio</label>
+                  <input
+                    id="nueva-habilidad"
+                    value={nuevaHabilidad}
+                    onChange={(e) => setNuevaHabilidad(e.target.value)}
+                    maxLength={100}
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={agregarHabilidad}
+                  disabled={!nuevaHabilidad.trim()}
+                >
+                  Agregar
+                </button>
+
+                <button type="submit" className="btn-primary">
+                  {guardando ? "Guardando…" : "Guardar cambios"}
+                </button>
+
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => {
+                    setBorradorHabilidades(null);
+                    setMensaje("");
+                  }}
+                >
+                  Cancelar
+                </button>
+              </fieldset>
+            </form>
+          )}
         </section>
 
         {mensaje && <p role="status">{mensaje}</p>}

@@ -68,3 +68,29 @@ export async function actualizarFotoPerfil(usuarioFirebase, archivo) {
 
   return respuesta.json();
 }
+export async function actualizarHabilidadesPerfil(
+  usuarioFirebase,
+  habilidades,
+) {
+  const apiUrl = import.meta.env.VITE_API_URL?.trim().replace(/\/+$/, "");
+
+  if (!apiUrl) {
+    throw new Error("Falta configurar VITE_API_URL.");
+  }
+
+  const token = await usuarioFirebase.getIdToken();
+  const respuesta = await fetch(`${apiUrl}/api/perfil/habilidades/`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ habilidades }),
+  });
+
+  if (!respuesta.ok) {
+    throw new Error(`Django respondió con HTTP ${respuesta.status}.`);
+  }
+
+  return respuesta.json();
+}
