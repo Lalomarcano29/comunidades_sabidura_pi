@@ -642,7 +642,7 @@ class ActividadDetalleView(APIView):
         if not actividad:
             return Response({"detail": "Actividad no encontrada."}, status=status.HTTP_404_NOT_FOUND)
 
-        return Response(ActividadSerializer(actividad).data, status=status.HTTP_200_OK)
+        return Response(ActividadSerializer(actividad, context={"request": request}).data, status=status.HTTP_200_OK)
 
 
 def _obtener_ip_cliente(request) -> str | None:
