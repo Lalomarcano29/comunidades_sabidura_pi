@@ -14,13 +14,6 @@ from usuarios.views import (
     RegistroUsuarioView,
 )
 
-# ===========================================================================
-# RUTAS OMITIDAS EN EL BACKEND (Delegadas al Frontend con Firebase):
-# - path('auth/login/')            -> Manejado por Firebase SDK
-# - path('auth/logout/')           -> Manejado por Firebase SDK
-# - path('auth/recuperar-clave/')  -> Manejado por Firebase SDK
-# ===========================================================================
-
 
 urlpatterns = [
     # Auth & Usuarios

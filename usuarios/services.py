@@ -588,9 +588,19 @@ def cancelar_inscripcion(usuario, actividad_id) -> Inscripcion:
             if not _marcar_inscripcion_cancelada_atomica(inscripcion.pk, ahora):
                 raise InscripcionNoEncontrada("No tienes una inscripción activa.")
 
-            _devolver_cupo_atomico(actividad.pk)
+            try:
+                _devolver_cupo_atomico(actividad.pk)
+            except Exception:
+                _coleccion_inscripciones().update_one(
+                    {"_id": ObjectId(str(inscripcion.pk))},
+                    {"$set": {"estado": Inscripcion.Estado.CONFIRMADA.value, "fecha_cancelacion": None}}
+                )
+                logger.exception("Inconsistencia detectada y revertida al cancelar inscripción %s", inscripcion.pk)
+                raise ErrorServicio("Ocurrió un error al cancelar. Por favor, inténtalo nuevamente.")
+
             inscripcion.refresh_from_db()
             break
+            
         except ErrorServicio:
             raise
         except Exception as exc:
