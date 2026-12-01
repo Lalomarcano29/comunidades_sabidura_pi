@@ -148,7 +148,7 @@ else:
 FIREBASE_WEB_API_KEY = env("FIREBASE_WEB_API_KEY", default="")
 
 FIREBASE_AUTH_CLOCK_SKEW_SECONDS = env.int("FIREBASE_AUTH_CLOCK_SKEW_SECONDS", default=10)
-FIREBASE_AUTH_CHECK_REVOKED = env.bool("FIREBASE_AUTH_CHECK_REVOKED", default=False)
+FIREBASE_AUTH_CHECK_REVOKED = True
 
 # Inicializa Cloudinary
 cloudinary.config(
