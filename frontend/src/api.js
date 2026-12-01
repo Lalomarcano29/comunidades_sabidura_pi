@@ -1,7 +1,17 @@
+const apiUrl = import.meta.env.VITE_API_URL?.trim().replace(/\/+$/, "");
+
+function urlApi(ruta) {
+  if (!apiUrl) {
+    throw new Error("Falta configurar VITE_API_URL.");
+  }
+
+  return `${apiUrl}${ruta}`;
+}
+
 export async function obtenerMiPerfil(usuarioFirebase) {
   const token = await usuarioFirebase.getIdToken();
 
-  const respuesta = await fetch("http://127.0.0.1:8000/api/perfil/", {
+  const respuesta = await fetch(urlApi("/api/perfil/"), {
     headers: {
       Authorization: `Bearer ${token}`,
     },
@@ -16,7 +26,7 @@ export async function obtenerMiPerfil(usuarioFirebase) {
 export async function registrarPerfil(usuarioFirebase, datosPerfil) {
   const token = await usuarioFirebase.getIdToken();
 
-  const respuesta = await fetch("http://127.0.0.1:8000/api/auth/registro/", {
+  const respuesta = await fetch(urlApi("/api/auth/registro/"), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
