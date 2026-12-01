@@ -3,7 +3,7 @@ from drf_spectacular.utils import OpenApiResponse, extend_schema, inline_seriali
 from firebase_admin import auth as fb_auth
 from rest_framework import serializers, status
 from rest_framework.parsers import FormParser, MultiPartParser
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from .services import (
@@ -20,6 +20,8 @@ from .services import (
     inscribir,
     subir_documento,
     subir_imagen,
+    enviar_correo_recuperacion,
+    ErrorServicio,
 )
 from .authentication import FirebaseTokenSinPerfil
 from .permissions import PuedePublicarActividad
@@ -36,7 +38,6 @@ from rest_framework.throttling import AnonRateThrottle
 from .models import (
     DatosEntidad,
     DatosPersona,
-    Taxonomia,
     TaxonomiaRef,
     Usuario,
     Actividad,
@@ -47,7 +48,6 @@ from .models import (
     Ubicacion,
     PuntoGeoJSON,
     Creador,
-    Inscripcion
 )
 from .serializers import (
     HabilidadesUpdateSerializer,
@@ -57,6 +57,7 @@ from .serializers import (
     ActividadSerializer,
     ProximidadSerializer,
     LoginSerializer,
+    RecuperarPasswordSerializer,
 )
 from .services import ArchivoInvalido, subir_imagen
 
@@ -794,3 +795,34 @@ class ActividadesCercanasView(APIView):
         respuesta = Response(resultado, status=status.HTTP_200_OK)
         respuesta["Cache-Control"] = "no-store"
         return respuesta
+
+
+class RecuperarPasswordView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [LoginRateThrottle]  # Reutilizamos el límite de intentos del Login
+
+    @extend_schema(
+        summary="Solicitar recuperación de contraseña",
+        description="Envía un correo de restablecimiento vía Firebase si el email existe.",
+        request=RecuperarPasswordSerializer,
+        responses=respuestas_http({
+            200: OpenApiResponse(description="Siempre devuelve 200 para evitar enumeración de correos (seguridad)."),
+        }),
+    )
+    def post(self, request):
+        serializer = RecuperarPasswordSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        correo = serializer.validated_data["correo"].strip().lower()
+
+        try:
+            enviar_correo_recuperacion(correo)
+        except (ServicioAutenticacionNoDisponible, ErrorServicio):
+            # Por seguridad (OWASP), siempre se devuelve un 200 genérico aunque falle o el correo no exista.
+            # Esto previene que un atacante descubra qué correos están registrados.
+            pass
+
+        return Response(
+            {"detail": "Si el correo está registrado, en breve recibirás instrucciones para restablecer tu contraseña."},
+            status=status.HTTP_200_OK
+        )

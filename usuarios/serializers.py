@@ -276,3 +276,7 @@ class ProximidadSerializer(serializers.Serializer):
 class LoginSerializer(serializers.Serializer):
     correo = serializers.EmailField()
     password = serializers.CharField(write_only=True, trim_whitespace=False)
+
+
+class RecuperarPasswordSerializer(serializers.Serializer):
+    correo = serializers.EmailField()

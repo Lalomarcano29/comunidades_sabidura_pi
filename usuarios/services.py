@@ -621,3 +621,27 @@ def cancelar_inscripcion(usuario, actividad_id) -> Inscripcion:
         },
     )
     return inscripcion
+
+
+_FIREBASE_OOB_URL = "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode"
+
+def enviar_correo_recuperacion(correo: str) -> None:
+    api_key = getattr(settings, "FIREBASE_WEB_API_KEY", "")
+    if not api_key:
+        logger.error("FIREBASE_WEB_API_KEY no está configurada.")
+        raise ServicioAutenticacionNoDisponible("Servicio de autenticación no configurado.")
+
+    try:
+        resp = requests.post(
+            _FIREBASE_OOB_URL,
+            params={"key": api_key},
+            json={"requestType": "PASSWORD_RESET", "email": correo},
+            timeout=10,
+        )
+    except requests.RequestException as exc:
+        logger.warning("Fallo de red al contactar Firebase Auth: %s", type(exc).__name__)
+        raise ServicioAutenticacionNoDisponible("Servicio de autenticación no disponible.") from exc
+
+    if resp.status_code != 200:
+        logger.warning("Error enviando recuperación a Firebase: %s", resp.text)
+        raise ErrorServicio("No fue posible procesar la solicitud de recuperación.")

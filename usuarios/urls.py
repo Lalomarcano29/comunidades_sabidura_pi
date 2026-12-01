@@ -12,14 +12,16 @@ from usuarios.views import (
     PerfilDetalleView,
     PerfilFotoView,
     RegistroUsuarioView,
+    RecuperarPasswordView,
 )
 
 
 urlpatterns = [
     # Auth & Usuarios
-    path("usuarios/login/", LoginView.as_view(), name="usuarios-login"), # <-- NUEVA RUTA
+    path("usuarios/login/", LoginView.as_view(), name="usuarios-login"),
     path("auth/registro/", RegistroUsuarioView.as_view(), name="auth-registro"),
     path("auth/cerrar/", CerrarSesionView.as_view(), name="auth-cerrar"),
+    path("auth/recuperar-clave/", RecuperarPasswordView.as_view(), name="auth-recuperar-clave"),
     
     # Perfil
     path("perfil/", PerfilDetalleView.as_view(), name="perfil-detalle"),
