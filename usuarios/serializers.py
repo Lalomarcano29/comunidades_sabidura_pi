@@ -17,7 +17,7 @@ class ImagenSerializer(serializers.Serializer):
 
 class TaxonomiaRefSerializer(serializers.Serializer):
     taxonomia_id = serializers.CharField()
-    nombre = serializers.CharField(max_length=100, required=False)
+    nombre = serializers.CharField(max_length=100, required=False, allow_blank=True)
 
     def validate_taxonomia_id(self, value):
         if not ObjectId.is_valid(value):
@@ -70,11 +70,50 @@ class RutSerializer(serializers.Serializer):
             return {"numero": instance.get("numero"), "dv": instance.get("dv")}
         return super().to_representation(instance)
 
+MAX_HABILIDADES_USUARIO = 15
+
+def resolver_habilidades_validas(items: list[dict]) -> list[TaxonomiaRef]:
+    """
+    Valida que cada ID exista en Taxonomia (tipo=habilidad, activa=True),
+    elimina duplicados preservando el orden y fuerza el nombre real de la BD.
+    """
+    ids_unicos = []
+    vistos = set()
+    for item in items:
+        tax_id = item["taxonomia_id"]
+        if tax_id not in vistos:
+            vistos.add(tax_id)
+            ids_unicos.append(tax_id)
+
+    if not ids_unicos:
+        return []
+
+    taxonomias_db = {
+        tax.pk: tax.nombre
+        for tax in Taxonomia.objects.filter(
+            pk__in=ids_unicos,
+            tipo=Taxonomia.Tipo.HABILIDAD,
+            activa=True,
+        )
+    }
+
+    resueltas = []
+    for tax_id in ids_unicos:
+        nombre_oficial = taxonomias_db.get(tax_id)
+        if not nombre_oficial:
+            raise serializers.ValidationError("La habilidad seleccionada no existe")
+        resueltas.append(TaxonomiaRef(taxonomia_id=tax_id, nombre=nombre_oficial))
+
+    return resueltas
+
 class DatosPersonaSerializer(serializers.Serializer):
     nombres = serializers.CharField(max_length=100)
     apellidos = serializers.CharField(max_length=100)
     fecha_nacimiento = serializers.DateField()
-    habilidades = TaxonomiaRefSerializer(many=True, required=False, default=list)
+    habilidades = TaxonomiaRefSerializer(many=True, required=False, default=list, max_length=MAX_HABILIDADES_USUARIO)
+
+    def validate_habilidades(self, items):
+        return resolver_habilidades_validas(items)
 
 class DatosEntidadSerializer(serializers.Serializer):
     rut = RutSerializer(required=True)
@@ -152,24 +191,10 @@ class PerfilUpdateSerializer(serializers.Serializer):
     razon_social = serializers.CharField(max_length=200, required=False)
 
 class HabilidadesUpdateSerializer(serializers.Serializer):
-    habilidades = TaxonomiaRefSerializer(many=True)
+    habilidades = TaxonomiaRefSerializer(many=True, max_length=MAX_HABILIDADES_USUARIO,)
 
     def validate_habilidades(self, items):
-        resueltas = []
-        for item in items:
-            tax_id = item["taxonomia_id"]
-            taxonomia = Taxonomia.objects.filter(
-                pk=tax_id,
-                tipo=Taxonomia.Tipo.HABILIDAD,
-                activa=True,
-            ).first()
-            nombre = item.get("nombre") or (taxonomia.nombre if taxonomia else "")
-            if not nombre:
-                raise serializers.ValidationError(
-                    f"No se encontró la habilidad '{tax_id}' ni se indicó un nombre."
-                )
-            resueltas.append(TaxonomiaRef(taxonomia_id=tax_id, nombre=nombre))
-        return resueltas
+        return resolver_habilidades_validas(items)
 
 class ClasificacionSerializer(serializers.Serializer):
     categoria = TaxonomiaRefSerializer()
