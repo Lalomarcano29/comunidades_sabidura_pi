@@ -25,18 +25,38 @@ class TaxonomiaRefSerializer(serializers.Serializer):
         return ObjectId(value)
 
 class RutSerializer(serializers.Serializer):
-    numero = serializers.IntegerField(min_value=1000000, max_value=99999999)
+    numero = serializers.IntegerField(min_value=1_000_000, max_value=99_999_999)
     dv = serializers.CharField(max_length=1)
 
+    def validate_dv(self, value):
+        limpio = str(value or "").strip().upper()
+        if not limpio:
+            raise serializers.ValidationError("El dígito verificador es obligatorio.")
+        return limpio
+
     def validate(self, attrs):
+        # Bloquea la edición si ya existe un RUT registrado, salvo autorización explícita
+        permitir_edicion = bool(self.context.get("permitir_cambio_rut", False))
+        rut_actual = getattr(self.instance, "rut", None) if self.instance is not None else None
+
+        if rut_actual and not permitir_edicion:
+            raise serializers.ValidationError(
+                {"rut": "El RUT no puede modificarse una vez registrado."}
+            )
+
+        numero = attrs["numero"]
+        dv = attrs["dv"]
+
         try:
-            rut_completo = validar_rut_partes(attrs["numero"], attrs["dv"])
+            rut_completo = validar_rut_partes(numero, dv)
         except DjangoValidationError as exc:
             raise serializers.ValidationError({"rut": exc.messages})
         
-        attrs["dv"] = attrs["dv"].strip().upper()
-        attrs["rut_completo"] = rut_completo
-        return attrs
+        return {
+            "numero": numero,
+            "dv": dv,
+            "rut_completo": rut_completo
+        }
 
     def to_representation(self, instance):
         if isinstance(instance, str):
@@ -46,6 +66,8 @@ class RutSerializer(serializers.Serializer):
                     return {"numero": partes[0], "dv": partes[1]}
             except DjangoValidationError:
                 pass
+        elif isinstance(instance, dict):
+            return {"numero": instance.get("numero"), "dv": instance.get("dv")}
         return super().to_representation(instance)
 
 class DatosPersonaSerializer(serializers.Serializer):
@@ -55,6 +77,7 @@ class DatosPersonaSerializer(serializers.Serializer):
     habilidades = TaxonomiaRefSerializer(many=True, required=False, default=list)
 
 class DatosEntidadSerializer(serializers.Serializer):
+    rut = RutSerializer(required=True)
     razon_social = serializers.CharField(max_length=200)
     fecha_creacion = serializers.DateField()
 

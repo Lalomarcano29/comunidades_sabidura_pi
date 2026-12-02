@@ -107,24 +107,32 @@ def calcular_edad(fecha_nacimiento):
 
 def separar_rut(valor) -> tuple[int, str] | None:
     """
-    Descompone un RUT chileno en una tupla (numero: int, dv: str).
+    Valida y descompone un RUT chileno en una tupla (numero: int, dv: str).
     Ejemplo: '12.345.678-k' -> (12345678, 'K')
     """
     rut_limpio = normalizar_rut(valor)
     if not rut_limpio:
         return None
-    match = REGEX_RUT.fullmatch(rut_limpio)
-    if not match:
-        raise ValidationError("El RUT debe tener el formato 12345678-9.")
-    cuerpo, dv = match.groups()
+        
+    validar_rut(rut_limpio)
+    
+    cuerpo, dv = rut_limpio.split("-")
     return int(cuerpo), dv
 
 
-def validar_rut_partes(numero: int, dv: str) -> str:
+def validar_rut_partes(numero: int, dv: str | int) -> str:
     """Valida cuerpo numérico y dígito verificador por separado y devuelve '12345678-K'."""
+    
     if not isinstance(numero, int) or isinstance(numero, bool) or not (1_000_000 <= numero <= 99_999_999):
         raise ValidationError("El número de RUT debe contener entre 7 y 8 dígitos.")
-    dv_limpio = str(dv or "").strip().upper()
+    
+    if dv is None or isinstance(dv, bool):
+        raise ValidationError("El dígito verificador es obligatorio.")
+        
+    dv_limpio = str(dv).strip().upper()
+    if len(dv_limpio) != 1 or dv_limpio not in "0123456789K":
+        raise ValidationError("El dígito verificador debe ser un solo carácter (0-9 o K).")
+        
     rut_armado = f"{numero}-{dv_limpio}"
-    validar_rut(rut_armado)  # Reutiliza tu validación de módulo 11
+    validar_rut(rut_armado)
     return rut_armado

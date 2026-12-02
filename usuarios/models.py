@@ -85,6 +85,7 @@ class DatosPersona(EmbeddedModel):
 
 
 class DatosEntidad(EmbeddedModel):
+    rut=models.CharField(max_length=12)
     razon_social = models.CharField(max_length=200, validators=[validar_nombre_mostrar])
     fecha_creacion = models.DateField()
     erut = EmbeddedModelField(DocumentoPrivado, null=True, blank=True, default=None)
@@ -457,8 +458,11 @@ class Usuario(models.Model):
         if (campos is None or "datos_persona" in campos) and self.datos_persona:
             self.datos_persona.nombres = limpiar_espacios(self.datos_persona.nombres)
             self.datos_persona.apellidos = limpiar_espacios(self.datos_persona.apellidos)
+            
         if (campos is None or "datos_entidad" in campos) and self.datos_entidad:
             self.datos_entidad.razon_social = limpiar_espacios(self.datos_entidad.razon_social)
+            self.datos_entidad.rut = normalizar_rut(self.datos_entidad.rut) or ""
+            
         if (campos is None or "verificacion_publicador" in campos) and self.verificacion_publicador:
             self.verificacion_publicador.rut = (
                 normalizar_rut(self.verificacion_publicador.rut) or None

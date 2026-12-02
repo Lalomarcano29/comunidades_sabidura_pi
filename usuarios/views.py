@@ -127,6 +127,7 @@ def construir_submodelos_registro(data: dict) -> tuple[DatosPersona | None, Dato
         return (
             None,
             DatosEntidad(
+                rut=de["rut"]["rut_completo"],
                 razon_social=de["razon_social"],
                 fecha_creacion=de["fecha_creacion"],
             ),
