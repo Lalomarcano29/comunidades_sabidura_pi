@@ -43,3 +43,56 @@ export async function registrarPerfil(usuarioFirebase, datosPerfil) {
 
   return respuesta.json();
 }
+export async function actualizarMiPerfil(usuarioFirebase, cambios) {
+  const token = await usuarioFirebase.getIdToken();
+
+  const respuesta = await fetch(urlApi("/api/perfil/"), {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(cambios),
+  });
+
+  if (!respuesta.ok) {
+    throw new Error(`Django respondió con HTTP ${respuesta.status}.`);
+  }
+
+  return respuesta.json();
+}
+export async function actualizarFotoPerfil(usuarioFirebase, archivo) {
+  const token = await usuarioFirebase.getIdToken();
+  const datos = new FormData();
+  datos.append("foto", archivo);
+
+  const respuesta = await fetch(urlApi("/api/perfil/foto/"), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: datos,
+  });
+
+  if (!respuesta.ok) {
+    throw new Error(`Django respondió con HTTP ${respuesta.status}.`);
+  }
+
+  return respuesta.json();
+}
+
+export async function actualizarHabilidadesPerfil(usuarioFirebase, habilidades) {
+  const token = await usuarioFirebase.getIdToken();
+  const respuesta = await fetch(urlApi("/api/perfil/habilidades/"), {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ habilidades }),
+  });
+
+  if (!respuesta.ok) {
+    throw new Error(`Django respondió con HTTP ${respuesta.status}.`);
+  }
+
+  return respuesta.json();
+}
