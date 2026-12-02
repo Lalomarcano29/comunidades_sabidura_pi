@@ -20,7 +20,20 @@ export default function Registro({ onVolver }) {
       setMensaje("Completa tus nombres y apellidos.");
       return;
     }
+    const fechaNacimiento = datos.get("fechaNacimiento");
+    const [anio, mes, dia] = fechaNacimiento.split("-").map(Number);
+    const hoy = new Date();
+    const mesActual = hoy.getMonth() + 1;
+    const diaActual = hoy.getDate();
 
+    const yaCumplioEsteAnio =
+      mes < mesActual || (mes === mesActual && dia <= diaActual);
+    const edad = hoy.getFullYear() - anio - (yaCumplioEsteAnio ? 0 : 1);
+
+    if (edad < 18) {
+      setMensaje("Debes tener al menos 18 años para registrarte.");
+      return;
+    }
     setEnviando(true);
     setMensaje("Creando tu cuenta…");
 
@@ -43,7 +56,7 @@ export default function Registro({ onVolver }) {
         datos_persona: {
           nombres,
           apellidos,
-          fecha_nacimiento: datos.get("fechaNacimiento"),
+          fecha_nacimiento: fechaNacimiento,
         },
       });
 
