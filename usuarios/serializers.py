@@ -287,3 +287,23 @@ class LoginSerializer(serializers.Serializer):
 
 class RecuperarPasswordSerializer(serializers.Serializer):
     correo = serializers.EmailField()
+
+
+class SolicitudVerificacionPersonaSerializer(serializers.Serializer):
+    rut_numero = serializers.IntegerField(min_value=1_000_000, max_value=99_999_999)
+    rut_dv = serializers.CharField(max_length=1)
+
+    def validate_rut_dv(self, value):
+        limpio = str(value or "").strip().upper()
+        if not limpio:
+            raise serializers.ValidationError("El dígito verificador es obligatorio.")
+        return limpio
+
+    def validate(self, attrs):
+        try:
+            rut_completo = validar_rut_partes(attrs["rut_numero"], attrs["rut_dv"])
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({"rut": exc.messages})
+        
+        attrs["rut_completo"] = rut_completo
+        return attrs

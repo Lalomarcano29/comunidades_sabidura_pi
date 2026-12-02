@@ -48,6 +48,8 @@ from .models import (
     Ubicacion,
     PuntoGeoJSON,
     Creador,
+    VerificacionPublicador,
+    DocumentosVerificacion
 )
 from .serializers import (
     HabilidadesUpdateSerializer,
@@ -58,6 +60,7 @@ from .serializers import (
     ProximidadSerializer,
     LoginSerializer,
     RecuperarPasswordSerializer,
+    SolicitudVerificacionPersonaSerializer,
 )
 from .services import ArchivoInvalido, subir_imagen
 
@@ -565,19 +568,19 @@ class DocumentosEntidadView(APIView):
 
     @extend_schema(
         summary="Subir documentos de empresa/institución",
-        description="Sube archivos PDF o imágenes para verificar la organización (eRUT, representación y carnet).",
+        description="Sube los 4 archivos obligatorios para verificar la organización. El estado pasará a Pendiente.",
         request=inline_serializer(
             name="DocumentosUploadRequest",
             fields={
-                "erut": serializers.FileField(required=False),
-                "documento_representacion": serializers.FileField(required=False),
-                "cedula_anverso": serializers.FileField(required=False),
-                "cedula_reverso": serializers.FileField(required=False)
+                "erut": serializers.FileField(required=True),
+                "documento_representacion": serializers.FileField(required=True),
+                "cedula_anverso": serializers.FileField(required=True),
+                "cedula_reverso": serializers.FileField(required=True)
             }
         ),
         responses=respuestas_http({
             200: PerfilConsultaSerializer,
-            400: OpenApiResponse(description="400 Bad Request: Archivo inválido o perfil no es organización."),
+            400: OpenApiResponse(description="400 Bad Request: Faltan archivos obligatorios o son inválidos."),
         })
     )
     def post(self, request):
@@ -585,37 +588,98 @@ class DocumentosEntidadView(APIView):
         if usuario.tipo_cuenta not in (Usuario.TipoCuenta.EMPRESA, Usuario.TipoCuenta.INSTITUCION):
             return Response({"detail": "Este endpoint es exclusivo para empresas o instituciones."}, status=status.HTTP_400_BAD_REQUEST)
 
-        if not usuario.datos_entidad:
-            return Response({"detail": "La organización no tiene los datos base configurados."}, status=status.HTTP_400_BAD_REQUEST)
+        # Validación estricta: los 4 son obligatorios según el Product Owner
+        campos_requeridos = ["erut", "documento_representacion", "cedula_anverso", "cedula_reverso"]
+        faltantes = [c for c in campos_requeridos if c not in request.FILES]
+        
+        if faltantes:
+            return Response(
+                {campo: ["Este documento es obligatorio para la revisión."] for campo in faltantes}, 
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
-        archivos = 0
+        if not usuario.verificacion_publicador:
+            usuario.verificacion_publicador = VerificacionPublicador(
+                documentos=DocumentosVerificacion()
+            )
+        elif not usuario.verificacion_publicador.documentos:
+            usuario.verificacion_publicador.documentos = DocumentosVerificacion()
+
         errores = {}
-
-        # Mapeo de campos esperados en el request hacia el modelo DatosEntidad
-        campos_documentos = [
-            "erut", 
-            "documento_representacion", 
-            "cedula_anverso", 
-            "cedula_reverso"
-        ]
-
-        for campo in campos_documentos:
-            if campo in request.FILES:
-                try:
-                    # Se usa la función subir_documento (type='authenticated') por seguridad
-                    doc = subir_documento(request.FILES[campo], carpeta="verificaciones")
-                    setattr(usuario.datos_entidad, campo, doc)
-                    archivos += 1
-                except ArchivoInvalido as exc:
-                    errores[campo] = str(exc)
+        for campo in campos_requeridos:
+            try:
+                doc = subir_documento(request.FILES[campo], carpeta="verificaciones")
+                setattr(usuario.verificacion_publicador.documentos, campo, doc)
+            except ArchivoInvalido as exc:
+                errores[campo] = str(exc)
 
         if errores:
             return Response(errores, status=status.HTTP_400_BAD_REQUEST)
 
-        if archivos == 0:
-            return Response({"detail": "No se enviaron documentos válidos para actualizar."}, status=status.HTTP_400_BAD_REQUEST)
+        usuario.verificacion_publicador.estado = VerificacionPublicador.Estado.PENDIENTE
+        usuario.verificacion_publicador.fecha_solicitud = timezone.now()
 
-        return guardar_usuario_o_responder(usuario)
+        mensaje_exito = "Sus documentos están siendo revisados le avisaremos apenas el proceso quede ok."
+        return guardar_usuario_o_responder(usuario, mensaje=mensaje_exito)
+
+
+class SolicitudVerificacionPersonaView(APIView):
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    @extend_schema(
+        summary="Solicitar permiso de publicador (Persona)",
+        description="Envía RUT y fotos de carnet para verificar identidad.",
+        request=inline_serializer(
+            name="SolicitudVerificacionPersonaRequest",
+            fields={
+                "rut_numero": serializers.IntegerField(required=True),
+                "rut_dv": serializers.CharField(required=True),
+                "cedula_anverso": serializers.FileField(required=True),
+                "cedula_reverso": serializers.FileField(required=True)
+            }
+        ),
+        responses=respuestas_http({
+            200: PerfilConsultaSerializer,
+            400: OpenApiResponse(description="400 Bad Request: Archivos o RUT inválidos."),
+        })
+    )
+    def post(self, request):
+        usuario = request.user
+        if usuario.tipo_cuenta != Usuario.TipoCuenta.PERSONA:
+            return Response({"detail": "Solo personas pueden usar este endpoint."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if usuario.verificacion_publicador and usuario.verificacion_publicador.estado == "aprobada":
+            return Response({"detail": "Tu perfil ya está verificado."}, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = SolicitudVerificacionPersonaSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        datos = serializer.validated_data
+
+        if "cedula_anverso" not in request.FILES or "cedula_reverso" not in request.FILES:
+            return Response({"cedula": ["Debes adjuntar el anverso y reverso del carnet."]}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            anverso = subir_documento(request.FILES["cedula_anverso"], carpeta="verificaciones")
+            reverso = subir_documento(request.FILES["cedula_reverso"], carpeta="verificaciones")
+        except ArchivoInvalido as exc:
+            return Response({"cedula": [str(exc)]}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not usuario.verificacion_publicador:
+            usuario.verificacion_publicador = VerificacionPublicador(
+                documentos=DocumentosVerificacion()
+            )
+        elif not usuario.verificacion_publicador.documentos:
+            usuario.verificacion_publicador.documentos = DocumentosVerificacion()
+        
+        usuario.verificacion_publicador.rut = datos["rut_completo"]
+        usuario.verificacion_publicador.documentos.cedula_anverso = anverso
+        usuario.verificacion_publicador.documentos.cedula_reverso = reverso
+        usuario.verificacion_publicador.estado = VerificacionPublicador.Estado.PENDIENTE
+        usuario.verificacion_publicador.fecha_solicitud = timezone.now()
+
+        mensaje_exito = "Tus documentos están siendo revisados, te avisaremos apenas el proceso quede ok."
+        return guardar_usuario_o_responder(usuario, mensaje=mensaje_exito)
 
 
 class ActividadDetalleView(APIView):

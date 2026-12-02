@@ -13,6 +13,7 @@ from usuarios.views import (
     PerfilFotoView,
     RegistroUsuarioView,
     RecuperarPasswordView,
+    SolicitudVerificacionPersonaView,
 )
 
 
@@ -35,4 +36,8 @@ urlpatterns = [
     path("actividades/<str:actividad_id>/", ActividadDetalleView.as_view(), name="actividades-detalle"),
     path("actividades/<str:actividad_id>/portada/", ActividadFotoView.as_view(), name="actividades-portada"),
     path("actividades/<str:actividad_id>/inscribir/", ActividadInscripcionView.as_view(), name="actividades-inscribir"),
+
+    # Documentos y Verificación
+    path("perfil/documentos/", DocumentosEntidadView.as_view(), name="perfil-documentos-empresa"),
+    path("perfil/verificacion-persona/", SolicitudVerificacionPersonaView.as_view(), name="perfil-verificacion-persona"),
 ]
