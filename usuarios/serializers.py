@@ -249,22 +249,6 @@ class ActividadSerializer(serializers.Serializer):
                 
         return attrs
 
-    def to_representation(self, instance):
-        data = super().to_representation(instance)
-        ubicacion = data.get("ubicacion")
-        if ubicacion:
-            request = self.context.get("request")
-            usuario = getattr(request, "user", None)
-            usuario_pk = getattr(usuario, "pk", None)
-            es_creador = (
-                usuario_pk is not None
-                and instance.creador is not None
-                and str(instance.creador.usuario_id) == str(usuario_pk)
-            )
-            if not (es_creador or self.context.get("mostrar_ubicacion_exacta")):
-                data["ubicacion"] = {"comuna": ubicacion.get("comuna", "")}
-        return data
-
 
 class ProximidadSerializer(serializers.Serializer):
     latitud = serializers.FloatField(min_value=-90, max_value=90)

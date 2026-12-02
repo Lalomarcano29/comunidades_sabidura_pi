@@ -283,8 +283,13 @@ class CerrarSesionView(APIView):
     def post(self, request):
         try:
             fb_auth.revoke_refresh_tokens(request.user.firebase_uid)
-        except Exception:
-            pass
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).exception("Fallo al revocar tokens para UID %s", request.user.firebase_uid)
+            return Response(
+                {"detail": "No fue posible revocar la sesión correctamente en el servidor."},
+                status=status.HTTP_502_BAD_GATEWAY
+            )
         return Response({"detail": "Sesión cerrada correctamente y tokens revocados."}, status=status.HTTP_200_OK)
 
 
