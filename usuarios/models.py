@@ -21,6 +21,8 @@ from .validators import (
     validar_nombre_persona,
     validar_rut,
     validar_telefono_cl,
+    separar_rut,
+    validar_rut_partes,
 )
 
 TIPO_CUENTA_CHOICES = [
@@ -83,11 +85,9 @@ class DatosPersona(EmbeddedModel):
 
 
 class DatosEntidad(EmbeddedModel):
+    rut=models.CharField(max_length=12)
     razon_social = models.CharField(max_length=200, validators=[validar_nombre_mostrar])
     fecha_creacion = models.DateField()
-    certificado_vigencia = EmbeddedModelField(DocumentoPrivado, null=True, blank=True, default=None)
-    documento_representacion = EmbeddedModelField(DocumentoPrivado, null=True, blank=True, default=None)
-    otros_antecedentes = EmbeddedModelField(DocumentoPrivado, null=True, blank=True, default=None)
 
     def full_clean(self, exclude=None, validate_unique=True, validate_constraints=True):
         try:
@@ -99,7 +99,8 @@ class DatosEntidad(EmbeddedModel):
         except ValidationError as exc:
             if not hasattr(exc, "error_dict"):
                 raise
-            opcionales = ("certificado_vigencia", "documento_representacion", "otros_antecedentes")
+            # Se permite que la cuenta se cree sin documentos inicialmente
+            opcionales = ("erut", "documento_representacion", "cedula_anverso", "cedula_reverso")
             errores_reales = {
                 campo: msgs
                 for campo, msgs in exc.error_dict.items()
@@ -111,7 +112,7 @@ class DatosEntidad(EmbeddedModel):
 
 class DocumentosVerificacion(EmbeddedModel):
     erut = EmbeddedModelField(DocumentoPrivado, null=True, blank=True, default=None)
-    representacion_legal = EmbeddedModelField(DocumentoPrivado, null=True, blank=True, default=None)
+    documento_representacion = EmbeddedModelField(DocumentoPrivado, null=True, blank=True, default=None)
     cedula_anverso = EmbeddedModelField(DocumentoPrivado, null=True, blank=True, default=None)
     cedula_reverso = EmbeddedModelField(DocumentoPrivado, null=True, blank=True, default=None)
 
@@ -125,7 +126,7 @@ class DocumentosVerificacion(EmbeddedModel):
         except ValidationError as exc:
             if not hasattr(exc, "error_dict"):
                 raise
-            opcionales = ("erut", "representacion_legal", "cedula_anverso", "cedula_reverso")
+            opcionales = ("erut", "documento_representacion", "cedula_anverso", "cedula_reverso")
             errores_reales = {
                 campo: msgs
                 for campo, msgs in exc.error_dict.items()
@@ -170,6 +171,25 @@ class VerificacionPublicador(EmbeddedModel):
             }
             if errores_reales:
                 raise ValidationError(errores_reales)
+
+    @property
+    def rut_numero(self) -> int | None:
+        try:
+            partes = separar_rut(self.rut) if self.rut else None
+            return partes[0] if partes else None
+        except ValidationError:
+            return None
+
+    @property
+    def rut_dv(self) -> str | None:
+        try:
+            partes = separar_rut(self.rut) if self.rut else None
+            return partes[1] if partes else None
+        except ValidationError:
+            return None
+
+    def set_rut_partes(self, numero: int, dv: str) -> None:
+        self.rut = validar_rut_partes(numero, dv)
 
 
 class Creador(EmbeddedModel):
@@ -410,12 +430,15 @@ class Usuario(models.Model):
                     errores["verificacion_publicador"] = exc.messages
 
         if self.rol == self.Rol.PUBLICADOR:
-            if (
-                not verificacion
-                or verificacion.estado != VerificacionPublicador.Estado.APROBADA
-                or not verificacion.rut
-            ):
-                errores["rol"] = "Un publicador requiere verificación aprobada y RUT."
+            if not verificacion or verificacion.estado != VerificacionPublicador.Estado.APROBADA:
+                errores["rol"] = "Se requiere verificación aprobada para ser publicador."
+            
+            if self.tipo_cuenta == self.TipoCuenta.PERSONA:
+                if not verificacion or not verificacion.rut:
+                    errores["verificacion_publicador"] = "Una persona requiere RUT en su verificación para publicar."
+            else:
+                if not self.datos_entidad or not self.datos_entidad.rut:
+                    errores["datos_entidad"] = "Una organización requiere RUT para publicar."
 
         if errores:
             raise ValidationError(errores)
@@ -434,8 +457,11 @@ class Usuario(models.Model):
         if (campos is None or "datos_persona" in campos) and self.datos_persona:
             self.datos_persona.nombres = limpiar_espacios(self.datos_persona.nombres)
             self.datos_persona.apellidos = limpiar_espacios(self.datos_persona.apellidos)
+            
         if (campos is None or "datos_entidad" in campos) and self.datos_entidad:
             self.datos_entidad.razon_social = limpiar_espacios(self.datos_entidad.razon_social)
+            self.datos_entidad.rut = normalizar_rut(self.datos_entidad.rut) or ""
+            
         if (campos is None or "verificacion_publicador" in campos) and self.verificacion_publicador:
             self.verificacion_publicador.rut = (
                 normalizar_rut(self.verificacion_publicador.rut) or None

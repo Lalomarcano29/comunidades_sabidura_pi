@@ -7,6 +7,7 @@ import cloudinary
 import cloudinary.uploader
 import cloudinary.utils
 import firebase_admin
+import requests
 from django.conf import settings
 from django.db import connections, router, transaction
 from django.utils import timezone
@@ -69,6 +70,15 @@ class InscripcionNoEncontrada(ErrorServicio):
 class ArchivoInvalido(ErrorServicio):
     pass
 
+class CredencialesInvalidas(ErrorServicio):
+    """Correo/contraseña incorrectos. Mensaje deliberadamente genérico."""
+
+class DemasiadosIntentos(ErrorServicio):
+    """Firebase bloqueó temporalmente los intentos de inicio de sesión."""
+
+class ServicioAutenticacionNoDisponible(ErrorServicio):
+    """No se pudo contactar o configurar Firebase Auth."""
+
 
 # FIREBASE ADMIN & CLOUD FIRESTORE
 @lru_cache(maxsize=1)
@@ -125,6 +135,50 @@ def verificar_token(token: str) -> dict:
     except (ValueError, fb_auth.InvalidIdTokenError, FirebaseError) as exc:
         raise TokenFirebaseInvalido("Token de Firebase inválido o expirado.") from exc
 
+_FIREBASE_SIGNIN_URL = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword"
+
+
+def iniciar_sesion_firebase(correo: str, password: str) -> dict:
+    """
+    Verifica correo/contraseña contra Firebase Auth (REST signInWithPassword).
+    El Admin SDK no puede validar contraseñas, por eso se usa la Web API Key.
+    La contraseña solo viaja hacia Firebase: nunca se guarda ni se registra.
+    Devuelve: idToken, refreshToken, expiresIn, localId.
+    """
+    api_key = getattr(settings, "FIREBASE_WEB_API_KEY", "")
+    if not api_key:
+        logger.error("FIREBASE_WEB_API_KEY no está configurada; login deshabilitado.")
+        raise ServicioAutenticacionNoDisponible("Servicio de autenticación no configurado.")
+
+    try:
+        resp = requests.post(
+            _FIREBASE_SIGNIN_URL,
+            params={"key": api_key},
+            json={"email": correo, "password": password, "returnSecureToken": True},
+            timeout=10,
+        )
+    except requests.RequestException as exc:
+        logger.warning("Fallo de red al contactar Firebase Auth: %s", type(exc).__name__)
+        raise ServicioAutenticacionNoDisponible("Servicio de autenticación no disponible.") from exc
+
+    if resp.status_code == 200:
+        return resp.json()
+
+    try:
+        codigo = (resp.json().get("error") or {}).get("message", "")
+    except ValueError:
+        codigo = ""
+
+    if resp.status_code == 400:
+        if codigo.startswith("TOO_MANY_ATTEMPTS_TRY_LATER"):
+            raise DemasiadosIntentos("Demasiados intentos.")
+        # EMAIL_NOT_FOUND, INVALID_PASSWORD, INVALID_LOGIN_CREDENTIALS, USER_DISABLED, etc.
+        # Se registra el código internamente pero NO se distingue hacia el cliente.
+        logger.info("Login rechazado por Firebase: %s", codigo or "desconocido")
+        raise CredencialesInvalidas("Credenciales inválidas.")
+
+    logger.error("Respuesta inesperada de Firebase Auth (HTTP %s): %s", resp.status_code, codigo)
+    raise ServicioAutenticacionNoDisponible("Servicio de autenticación no disponible.")
 
 def validar_token(token: str) -> bool:
     try:
@@ -534,9 +588,19 @@ def cancelar_inscripcion(usuario, actividad_id) -> Inscripcion:
             if not _marcar_inscripcion_cancelada_atomica(inscripcion.pk, ahora):
                 raise InscripcionNoEncontrada("No tienes una inscripción activa.")
 
-            _devolver_cupo_atomico(actividad.pk)
+            try:
+                _devolver_cupo_atomico(actividad.pk)
+            except Exception:
+                _coleccion_inscripciones().update_one(
+                    {"_id": ObjectId(str(inscripcion.pk))},
+                    {"$set": {"estado": Inscripcion.Estado.CONFIRMADA.value, "fecha_cancelacion": None}}
+                )
+                logger.exception("Inconsistencia detectada y revertida al cancelar inscripción %s", inscripcion.pk)
+                raise ErrorServicio("Ocurrió un error al cancelar. Por favor, inténtalo nuevamente.")
+
             inscripcion.refresh_from_db()
             break
+            
         except ErrorServicio:
             raise
         except Exception as exc:
@@ -557,3 +621,27 @@ def cancelar_inscripcion(usuario, actividad_id) -> Inscripcion:
         },
     )
     return inscripcion
+
+
+_FIREBASE_OOB_URL = "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode"
+
+def enviar_correo_recuperacion(correo: str) -> None:
+    api_key = getattr(settings, "FIREBASE_WEB_API_KEY", "")
+    if not api_key:
+        logger.error("FIREBASE_WEB_API_KEY no está configurada.")
+        raise ServicioAutenticacionNoDisponible("Servicio de autenticación no configurado.")
+
+    try:
+        resp = requests.post(
+            _FIREBASE_OOB_URL,
+            params={"key": api_key},
+            json={"requestType": "PASSWORD_RESET", "email": correo},
+            timeout=10,
+        )
+    except requests.RequestException as exc:
+        logger.warning("Fallo de red al contactar Firebase Auth: %s", type(exc).__name__)
+        raise ServicioAutenticacionNoDisponible("Servicio de autenticación no disponible.") from exc
+
+    if resp.status_code != 200:
+        logger.warning("Error enviando recuperación a Firebase: %s", resp.text)
+        raise ErrorServicio("No fue posible procesar la solicitud de recuperación.")

@@ -3,17 +3,64 @@ from drf_spectacular.utils import OpenApiResponse, extend_schema, inline_seriali
 from firebase_admin import auth as fb_auth
 from rest_framework import serializers, status
 from rest_framework.parsers import FormParser, MultiPartParser
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
-
+from .services import (
+    CredencialesInvalidas,
+    DemasiadosIntentos,
+    ServicioAutenticacionNoDisponible,
+    iniciar_sesion_firebase,
+    ActividadNoDisponible,
+    ArchivoInvalido,
+    InscripcionNoEncontrada,
+    SinCupos,
+    YaInscrito,
+    cancelar_inscripcion,
+    inscribir,
+    subir_documento,
+    subir_imagen,
+    enviar_correo_recuperacion,
+    ErrorServicio,
+)
 from .authentication import FirebaseTokenSinPerfil
-from .models import DatosEntidad, DatosPersona, Usuario
+from .permissions import PuedePublicarActividad
+from bson import ObjectId
+from bson.errors import InvalidId
+from django.db.models import Q
+from django.utils import timezone
+from .geo import distancia_aproximada_km
+from .validators import limpiar_espacios
+from django.db import IntegrityError
+from pymongo.errors import DuplicateKeyError
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.throttling import AnonRateThrottle
+from .models import (
+    DatosEntidad,
+    DatosPersona,
+    TaxonomiaRef,
+    Usuario,
+    Actividad,
+    Clasificacion,
+    Horario,
+    Cupos,
+    Costo,
+    Ubicacion,
+    PuntoGeoJSON,
+    Creador,
+    VerificacionPublicador,
+    DocumentosVerificacion
+)
 from .serializers import (
     HabilidadesUpdateSerializer,
     PerfilConsultaSerializer,
     PerfilUpdateSerializer,
     RegistroUsuarioSerializer,
+    ActividadSerializer,
+    ProximidadSerializer,
+    LoginSerializer,
+    RecuperarPasswordSerializer,
+    SolicitudVerificacionPersonaSerializer,
 )
 from .services import ArchivoInvalido, subir_imagen
 
@@ -33,15 +80,33 @@ def respuestas_http(especificas=None):
     return {**RESPUESTAS_HTTP_COMUNES, **especificas}
 
 
-def guardar_usuario_o_responder(usuario: Usuario, status_code: int = status.HTTP_200_OK) -> Response:
-    """Guarda el usuario manejando errores de validación del modelo y devuelve la respuesta serializada."""
+def guardar_usuario_o_responder(
+    usuario: Usuario, status_code: int = status.HTTP_200_OK, mensaje: str | None = None
+) -> Response:
     try:
         usuario.save()
     except DjangoValidationError as exc:
         detalle = exc.message_dict if hasattr(exc, "message_dict") else {"detail": exc.messages}
         return Response(detalle, status=status.HTTP_400_BAD_REQUEST)
+    except (IntegrityError, DuplicateKeyError):
+        return Response(
+            {"detail": "El correo o el teléfono ya está asociado a otra cuenta."},
+            status=status.HTTP_409_CONFLICT,
+        )
 
-    return Response(PerfilConsultaSerializer(usuario).data, status=status_code)
+    datos = PerfilConsultaSerializer(usuario).data
+    if mensaje:
+        datos = {**datos, "mensaje": mensaje}
+    return Response(datos, status=status_code)
+
+
+def _telefono_en_uso(telefono: str, excluir_pk=None) -> bool:
+    if not telefono:
+        return False
+    consulta = Usuario.objects.filter(telefono=telefono)
+    if excluir_pk is not None:
+        consulta = consulta.exclude(pk=excluir_pk)
+    return consulta.exists()
 
 
 def construir_submodelos_registro(data: dict) -> tuple[DatosPersona | None, DatosEntidad | None]:
@@ -65,6 +130,7 @@ def construir_submodelos_registro(data: dict) -> tuple[DatosPersona | None, Dato
         return (
             None,
             DatosEntidad(
+                rut=de["rut"]["rut_completo"],
                 razon_social=de["razon_social"],
                 fecha_creacion=de["fecha_creacion"],
             ),
@@ -86,6 +152,80 @@ def aplicar_cambios_perfil(usuario: Usuario, data: dict) -> None:
 
     if usuario.datos_entidad and "razon_social" in data:
         usuario.datos_entidad.razon_social = data["razon_social"]
+
+
+MENSAJE_LOGIN_FALLIDO = "No fue posible iniciar sesión. Verifica tus datos e inténtalo nuevamente."
+
+class LoginRateThrottle(AnonRateThrottle):
+    scope = "login"
+
+class LoginView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [LoginRateThrottle]
+
+    @extend_schema(
+        summary="Iniciar sesión",
+        description=(
+            "Verifica correo y contraseña con Firebase Auth. Si son correctos y la cuenta está activa, "
+            "devuelve el ID token, refresh token y el perfil. Ante cualquier fallo responde un mensaje genérico."
+        ),
+        request=LoginSerializer,
+        auth=[],
+        responses={
+            200: OpenApiResponse(description="200 OK: sesión autenticada (id_token, perfil, etc.)."),
+            400: OpenApiResponse(description="400 Bad Request: campos vacíos o correo inválido."),
+            401: OpenApiResponse(description="401 Unauthorized: fallo genérico (no revela si el correo existe)."),
+            403: OpenApiResponse(description="403 Forbidden: credenciales válidas pero registro incompleto."),
+            429: OpenApiResponse(description="429 Too Many Requests: demasiados intentos."),
+            503: OpenApiResponse(description="503 Service Unavailable: Firebase Auth no responde."),
+        },
+    )
+    def post(self, request):
+        serializer = LoginSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        correo = serializer.validated_data["correo"].strip().lower()
+        password = serializer.validated_data["password"]
+
+        try:
+            datos = iniciar_sesion_firebase(correo, password)
+        except CredencialesInvalidas:
+            return Response({"detail": MENSAJE_LOGIN_FALLIDO}, status=status.HTTP_401_UNAUTHORIZED)
+        except DemasiadosIntentos:
+            return Response(
+                {"detail": "Demasiados intentos. Espera unos minutos antes de volver a intentarlo."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        except ServicioAutenticacionNoDisponible:
+            return Response(
+                {"detail": "El servicio de inicio de sesión no está disponible. Inténtalo más tarde."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        usuario = Usuario.objects.filter(firebase_uid=datos["localId"]).first()
+
+        if usuario is None:
+            return Response(
+                {
+                    "detail": "Tu registro está incompleto. Completa el registro para continuar.",
+                    "codigo": "perfil_incompleto",
+                    "id_token": datos["idToken"],
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if not usuario.is_active:
+            return Response({"detail": MENSAJE_LOGIN_FALLIDO}, status=status.HTTP_401_UNAUTHORIZED)
+
+        return Response(
+            {
+                "token_type": "Bearer",
+                "id_token": datos["idToken"],
+                "refresh_token": datos.get("refreshToken", ""),
+                "expires_in": int(datos.get("expiresIn", 3600)),
+                "perfil": PerfilConsultaSerializer(usuario).data,
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class RegistroUsuarioView(APIView):
@@ -147,8 +287,13 @@ class CerrarSesionView(APIView):
     def post(self, request):
         try:
             fb_auth.revoke_refresh_tokens(request.user.firebase_uid)
-        except Exception:
-            pass
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).exception("Fallo al revocar tokens para UID %s", request.user.firebase_uid)
+            return Response(
+                {"detail": "No fue posible revocar la sesión correctamente en el servidor."},
+                status=status.HTTP_502_BAD_GATEWAY
+            )
         return Response({"detail": "Sesión cerrada correctamente y tokens revocados."}, status=status.HTTP_200_OK)
 
 
@@ -271,3 +416,483 @@ class HabilidadesPerfilView(APIView):
 
         usuario.datos_persona.habilidades = serializer.validated_data["habilidades"]
         return guardar_usuario_o_responder(usuario)
+
+
+def crear_actividad_desde_datos(usuario: Usuario, data: dict) -> Actividad:
+    """Ensambla y guarda una Actividad a partir de datos validados, manejando la lógica de subdocumentos."""
+    clasificacion_data = data['clasificacion']
+    clasificacion = Clasificacion(
+        categoria=TaxonomiaRef(**clasificacion_data['categoria']),
+        nivel_esfuerzo=TaxonomiaRef(**clasificacion_data['nivel_esfuerzo']),
+        accesibilidad=[TaxonomiaRef(**a) for a in clasificacion_data.get('accesibilidad', [])]
+    )
+
+    horario = Horario(**data['horario'])
+    cupos = Cupos(total=data['cupos']['total'], disponible=data['cupos']['total'])
+    costo_data = data.get('costo') or {'monto': 0}
+    costo = Costo(**costo_data)
+
+    ubicacion = None
+    if data.get('ubicacion'):
+        u_data = data['ubicacion']
+        punto = PuntoGeoJSON(coordinates=u_data['geo_exacta']['coordinates'])
+        ubicacion = Ubicacion(
+            comuna=u_data['comuna'],
+            direccion_privada=u_data['direccion_privada'],
+            geo_exacta=punto
+        )
+
+    creador = Creador(
+        usuario_id=usuario.pk,
+        nombre_mostrar=usuario.nombre_mostrar,
+        tipo_cuenta=usuario.tipo_cuenta
+    )
+
+    actividad = Actividad(
+        titulo=data['titulo'],
+        descripcion=data['descripcion'],
+        modalidad=data['modalidad'],
+        clasificacion=clasificacion,
+        horario=horario,
+        cupos=cupos,
+        costo=costo,
+        ubicacion=ubicacion,
+        creador=creador,
+        estado=Actividad.Estado.PUBLICADA
+    )
+    
+    actividad.save()
+    return actividad
+
+
+class ActividadListCreateView(APIView):
+
+    def get_permissions(self):
+        """Todos los autenticados pueden ver (GET), solo publicadores pueden crear (POST)."""
+        if self.request.method == 'POST':
+            return [IsAuthenticated(), PuedePublicarActividad()]
+        return [IsAuthenticated()]
+
+    @extend_schema(
+        summary="Listar catálogo de actividades",
+        description="Obtiene todas las actividades publicadas. Admite filtro opcional ?comuna=. Disponible para cualquier usuario autenticado.",
+        responses=respuestas_http({
+            200: ActividadSerializer(many=True)
+        })
+    )
+    def get(self, request):
+        actividades = Actividad.objects.filter(
+            estado=Actividad.Estado.PUBLICADA,
+            horario__inicio__gt=timezone.now(),
+        ).order_by("horario__inicio")
+
+        comuna = limpiar_espacios(request.query_params.get("comuna", ""))
+        if comuna:
+            actividades = [a for a in actividades if _misma_comuna(a, comuna)]
+
+        serializer = ActividadSerializer(actividades, many=True, context={"request": request})
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Publicar nueva actividad",
+        description="Publica una actividad. Solo disponible para personas (>=18) u organizaciones verificadas.",
+        request=ActividadSerializer,
+        responses=respuestas_http({
+            201: ActividadSerializer,
+            400: OpenApiResponse(description="400 Bad Request: Errores de validación."),
+            403: OpenApiResponse(description="403 Forbidden: El usuario no es publicador."),
+        })
+    )
+    def post(self, request):
+        serializer = ActividadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            actividad = crear_actividad_desde_datos(request.user, serializer.validated_data)
+        except DjangoValidationError as exc:
+            detalle = exc.message_dict if hasattr(exc, "message_dict") else {"detail": exc.messages}
+            return Response(detalle, status=status.HTTP_400_BAD_REQUEST)
+
+        datos = ActividadSerializer(actividad, context={"request": request}).data
+        return Response(
+            {
+                **datos,
+                "mensaje": f"La actividad «{actividad.titulo}» fue publicada correctamente.",
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class ActividadFotoView(APIView):
+    permission_classes = [IsAuthenticated, PuedePublicarActividad]
+    parser_classes = [MultiPartParser, FormParser]
+
+    @extend_schema(
+        summary="Subir portada de actividad",
+        description="Adjunta una imagen a una actividad. Debes ser el creador de la misma.",
+        request=inline_serializer(
+            name="PortadaUploadRequest",
+            fields={"foto": serializers.ImageField(required=True, help_text="Archivo de imagen (jpg, png, webp)")}
+        ),
+        responses=respuestas_http({
+            200: ActividadSerializer,  # <-- Ahora devolverá la Actividad, no el Perfil
+            400: OpenApiResponse(description="400 Bad Request: Archivo faltante o rechazado."),
+            404: OpenApiResponse(description="404 Not Found: Actividad no encontrada o no te pertenece."),
+            415: OpenApiResponse(description="415 Unsupported Media Type."),
+        })
+    )
+    def post(self, request, actividad_id):
+        try:
+            # Aseguramos que la actividad existe y le pertenece al usuario
+            actividad = Actividad.objects.get(pk=actividad_id, creador__usuario_id=request.user.pk)
+        except Actividad.DoesNotExist:
+            return Response({"detail": "Actividad no encontrada o no tienes permiso."}, status=status.HTTP_404_NOT_FOUND)
+
+        archivo = request.FILES.get("foto") or request.FILES.get("imagen_portada")
+        if not archivo:
+            return Response({"foto": ["Debes adjuntar un archivo."]}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            imagen_embebida = subir_imagen(archivo, carpeta="actividades")
+        except ArchivoInvalido as exc:
+            return Response({"foto": [str(exc)]}, status=status.HTTP_400_BAD_REQUEST)
+
+        actividad.imagen_portada = imagen_embebida
+        actividad.save()
+        return Response(ActividadSerializer(actividad).data, status=status.HTTP_200_OK)
+
+
+class DocumentosEntidadView(APIView):
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    @extend_schema(
+        summary="Subir documentos de empresa/institución",
+        description="Sube los 4 archivos obligatorios para verificar la organización. El estado pasará a Pendiente.",
+        request=inline_serializer(
+            name="DocumentosUploadRequest",
+            fields={
+                "erut": serializers.FileField(required=True),
+                "documento_representacion": serializers.FileField(required=True),
+                "cedula_anverso": serializers.FileField(required=True),
+                "cedula_reverso": serializers.FileField(required=True)
+            }
+        ),
+        responses=respuestas_http({
+            200: PerfilConsultaSerializer,
+            400: OpenApiResponse(description="400 Bad Request: Faltan archivos obligatorios o son inválidos."),
+        })
+    )
+    def post(self, request):
+        usuario = request.user
+        if usuario.tipo_cuenta not in (Usuario.TipoCuenta.EMPRESA, Usuario.TipoCuenta.INSTITUCION):
+            return Response({"detail": "Este endpoint es exclusivo para empresas o instituciones."}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Validación estricta: los 4 son obligatorios según el Product Owner
+        campos_requeridos = ["erut", "documento_representacion", "cedula_anverso", "cedula_reverso"]
+        faltantes = [c for c in campos_requeridos if c not in request.FILES]
+        
+        if faltantes:
+            return Response(
+                {campo: ["Este documento es obligatorio para la revisión."] for campo in faltantes}, 
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if not usuario.verificacion_publicador:
+            usuario.verificacion_publicador = VerificacionPublicador(
+                documentos=DocumentosVerificacion()
+            )
+        elif not usuario.verificacion_publicador.documentos:
+            usuario.verificacion_publicador.documentos = DocumentosVerificacion()
+
+        errores = {}
+        for campo in campos_requeridos:
+            try:
+                doc = subir_documento(request.FILES[campo], carpeta="verificaciones")
+                setattr(usuario.verificacion_publicador.documentos, campo, doc)
+            except ArchivoInvalido as exc:
+                errores[campo] = str(exc)
+
+        if errores:
+            return Response(errores, status=status.HTTP_400_BAD_REQUEST)
+
+        usuario.verificacion_publicador.estado = VerificacionPublicador.Estado.PENDIENTE
+        usuario.verificacion_publicador.fecha_solicitud = timezone.now()
+
+        mensaje_exito = "Sus documentos están siendo revisados le avisaremos apenas el proceso quede ok."
+        return guardar_usuario_o_responder(usuario, mensaje=mensaje_exito)
+
+
+class SolicitudVerificacionPersonaView(APIView):
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    @extend_schema(
+        summary="Solicitar permiso de publicador (Persona)",
+        description="Envía RUT y fotos de carnet para verificar identidad.",
+        request=inline_serializer(
+            name="SolicitudVerificacionPersonaRequest",
+            fields={
+                "rut_numero": serializers.IntegerField(required=True),
+                "rut_dv": serializers.CharField(required=True),
+                "cedula_anverso": serializers.FileField(required=True),
+                "cedula_reverso": serializers.FileField(required=True)
+            }
+        ),
+        responses=respuestas_http({
+            200: PerfilConsultaSerializer,
+            400: OpenApiResponse(description="400 Bad Request: Archivos o RUT inválidos."),
+        })
+    )
+    def post(self, request):
+        usuario = request.user
+        if usuario.tipo_cuenta != Usuario.TipoCuenta.PERSONA:
+            return Response({"detail": "Solo personas pueden usar este endpoint."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if usuario.verificacion_publicador and usuario.verificacion_publicador.estado == "aprobada":
+            return Response({"detail": "Tu perfil ya está verificado."}, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = SolicitudVerificacionPersonaSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        datos = serializer.validated_data
+
+        if "cedula_anverso" not in request.FILES or "cedula_reverso" not in request.FILES:
+            return Response({"cedula": ["Debes adjuntar el anverso y reverso del carnet."]}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            anverso = subir_documento(request.FILES["cedula_anverso"], carpeta="verificaciones")
+            reverso = subir_documento(request.FILES["cedula_reverso"], carpeta="verificaciones")
+        except ArchivoInvalido as exc:
+            return Response({"cedula": [str(exc)]}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not usuario.verificacion_publicador:
+            usuario.verificacion_publicador = VerificacionPublicador(
+                documentos=DocumentosVerificacion()
+            )
+        elif not usuario.verificacion_publicador.documentos:
+            usuario.verificacion_publicador.documentos = DocumentosVerificacion()
+        
+        usuario.verificacion_publicador.rut = datos["rut_completo"]
+        usuario.verificacion_publicador.documentos.cedula_anverso = anverso
+        usuario.verificacion_publicador.documentos.cedula_reverso = reverso
+        usuario.verificacion_publicador.estado = VerificacionPublicador.Estado.PENDIENTE
+        usuario.verificacion_publicador.fecha_solicitud = timezone.now()
+
+        mensaje_exito = "Tus documentos están siendo revisados, te avisaremos apenas el proceso quede ok."
+        return guardar_usuario_o_responder(usuario, mensaje=mensaje_exito)
+
+
+class ActividadDetalleView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Obtener detalle de actividad por ID",
+        description=(
+            "Retorna descripción íntegra, categoría, fecha/horario, duración en minutos, "
+            "cupos (total y disponibles), costo y datos del creador."
+        ),
+        responses=respuestas_http({
+            200: ActividadSerializer,
+            404: OpenApiResponse(description="404 Not Found: Actividad no encontrada."),
+        }),
+    )
+    def get(self, request, actividad_id):
+        try:
+            oid = ObjectId(str(actividad_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "Actividad no encontrada."}, status=status.HTTP_404_NOT_FOUND)
+
+        actividad = Actividad.objects.filter(
+            Q(pk=oid)
+            & (
+                Q(estado=Actividad.Estado.PUBLICADA)
+                | Q(creador__usuario_id=request.user.pk)
+            )
+        ).first()
+
+        if not actividad:
+            return Response({"detail": "Actividad no encontrada."}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response(ActividadSerializer(actividad, context={"request": request}).data, status=status.HTTP_200_OK)
+
+
+def _obtener_ip_cliente(request) -> str | None:
+    x_forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
+    if x_forwarded_for:
+        return x_forwarded_for.split(",")[0].strip()
+    return request.META.get("REMOTE_ADDR")
+
+
+class ActividadInscripcionView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Inscribirse a una actividad",
+        description=(
+            "Registra o reactiva la inscripción del usuario autenticado en una actividad publicada "
+            "descontando atómicamente 1 cupo en MongoDB Atlas."
+        ),
+        responses=respuestas_http({
+            201: OpenApiResponse(description="201 Created: Inscripción confirmada y cupo descontado."),
+            400: OpenApiResponse(description="400 Bad Request: ID inválido o actividad no disponible."),
+            404: OpenApiResponse(description="404 Not Found: Actividad no encontrada."),
+            409: OpenApiResponse(description="409 Conflict: Sin cupos disponibles o usuario ya inscrito."),
+        }),
+    )
+    def post(self, request, actividad_id):
+        try:
+            oid = ObjectId(str(actividad_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "ID de actividad inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
+        dispositivo = request.META.get("HTTP_USER_AGENT", "")
+        ip_origen = _obtener_ip_cliente(request)
+
+        try:
+            inscripcion = inscribir(
+                usuario=request.user,
+                actividad_id=oid,
+                ip_origen=ip_origen,
+                dispositivo=dispositivo,
+            )
+        except SinCupos as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        except YaInscrito as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        except ActividadNoDisponible as exc:
+            mensaje = str(exc)
+            codigo = status.HTTP_404_NOT_FOUND if "no existe" in mensaje.lower() else status.HTTP_400_BAD_REQUEST
+            return Response({"detail": mensaje}, status=codigo)
+
+        return Response(
+            {
+                "id": str(inscripcion.pk),
+                "actividad_id": str(inscripcion.actividad_id),
+                "estado": inscripcion.estado,
+                "fecha_inscripcion": inscripcion.fecha_inscripcion,
+                "actividad_resumen": {
+                    "titulo": inscripcion.actividad_resumen.titulo,
+                    "fecha_inicio": inscripcion.actividad_resumen.fecha_inicio,
+                    "comuna": inscripcion.actividad_resumen.comuna,
+                },
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    @extend_schema(
+        summary="Cancelar inscripción en una actividad",
+        description=(
+            "Cancela la inscripción confirmada del usuario autenticado y devuelve atómicamente "
+            "1 cupo disponible en MongoDB Atlas."
+        ),
+        responses=respuestas_http({
+            200: OpenApiResponse(description="200 OK: Inscripción cancelada y cupo devuelto."),
+            400: OpenApiResponse(description="400 Bad Request: ID inválido o actividad ya iniciada."),
+            404: OpenApiResponse(description="404 Not Found: Inscripción activa no encontrada."),
+        }),
+    )
+    def delete(self, request, actividad_id):
+        try:
+            oid = ObjectId(str(actividad_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "ID de actividad inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            inscripcion = cancelar_inscripcion(usuario=request.user, actividad_id=oid)
+        except InscripcionNoEncontrada as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except ActividadNoDisponible as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(
+            {
+                "id": str(inscripcion.pk),
+                "actividad_id": str(inscripcion.actividad_id),
+                "estado": inscripcion.estado,
+                "fecha_cancelacion": inscripcion.fecha_cancelacion,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+def _misma_comuna(actividad, comuna: str) -> bool:
+    return bool(actividad.ubicacion) and (actividad.ubicacion.comuna or "").casefold() == comuna.casefold()
+
+
+class ActividadesCercanasView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Buscar actividades por proximidad (GPS)",
+        description="Recibe coordenadas del dispositivo sin almacenarlas y devuelve actividades cercanas en km enteros.",
+        request=ProximidadSerializer,
+        responses=respuestas_http({
+            200: ActividadSerializer(many=True),
+            400: OpenApiResponse(description="400 Bad Request: coordenadas o radio inválidos."),
+        }),
+    )
+    def post(self, request):
+        serializer = ProximidadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        datos = serializer.validated_data
+        lat, lng, radio = datos["latitud"], datos["longitud"], datos["radio_km"]
+        comuna = limpiar_espacios(datos.get("comuna", ""))
+
+        candidatas = Actividad.objects.filter(
+            estado=Actividad.Estado.PUBLICADA,
+            horario__inicio__gt=timezone.now(),
+        )
+        encontradas = []
+        for actividad in candidatas:
+            ubic = actividad.ubicacion
+            if not ubic or not ubic.geo_exacta or not ubic.geo_exacta.coordinates:
+                continue
+            if comuna and not _misma_comuna(actividad, comuna):
+                continue
+            a_lng, a_lat = ubic.geo_exacta.coordinates
+            km = distancia_aproximada_km(lat, lng, a_lat, a_lng)
+            if km <= radio:
+                encontradas.append((km, actividad))
+
+        encontradas.sort(key=lambda par: (par[0], par[1].horario.inicio))
+
+        resultado = ActividadSerializer(
+            [a for _, a in encontradas], many=True, context={"request": request}
+        ).data
+        for item, (km, _) in zip(resultado, encontradas):
+            item["distancia_aprox_km"] = km
+
+        respuesta = Response(resultado, status=status.HTTP_200_OK)
+        respuesta["Cache-Control"] = "no-store"
+        return respuesta
+
+
+class RecuperarPasswordView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [LoginRateThrottle]  # Reutilizamos el límite de intentos del Login
+
+    @extend_schema(
+        summary="Solicitar recuperación de contraseña",
+        description="Envía un correo de restablecimiento vía Firebase si el email existe.",
+        request=RecuperarPasswordSerializer,
+        responses=respuestas_http({
+            200: OpenApiResponse(description="Siempre devuelve 200 para evitar enumeración de correos (seguridad)."),
+        }),
+    )
+    def post(self, request):
+        serializer = RecuperarPasswordSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        correo = serializer.validated_data["correo"].strip().lower()
+
+        try:
+            enviar_correo_recuperacion(correo)
+        except (ServicioAutenticacionNoDisponible, ErrorServicio):
+            # Por seguridad (OWASP), siempre se devuelve un 200 genérico aunque falle o el correo no exista.
+            # Esto previene que un atacante descubra qué correos están registrados.
+            pass
+
+        return Response(
+            {"detail": "Si el correo está registrado, en breve recibirás instrucciones para restablecer tu contraseña."},
+            status=status.HTTP_200_OK
+        )
