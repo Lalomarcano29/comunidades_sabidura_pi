@@ -426,8 +426,8 @@ def _descontar_cupo_atomico(actividad_id) -> bool:
     return resultado is not None
 
 
-def _devolver_cupo_atomico(actividad_id) -> None:
-    _coleccion_actividades().find_one_and_update(
+def _devolver_cupo_atomico(actividad_id) -> bool:
+    resultado = _coleccion_actividades().find_one_and_update(
         filter={
             "_id": ObjectId(str(actividad_id)),
             "$expr": {"$lt": ["$cupos.disponible", "$cupos.total"]},
@@ -436,7 +436,9 @@ def _devolver_cupo_atomico(actividad_id) -> None:
             "$inc": {"cupos.disponible": 1},
             "$set": {"auditoria.actualizado_el": timezone.now()},
         },
+        return_document=True
     )
+    return resultado is not None
 
 
 def _marcar_inscripcion_cancelada_atomica(inscripcion_id, fecha_cancelacion) -> bool:
@@ -589,7 +591,8 @@ def cancelar_inscripcion(usuario, actividad_id) -> Inscripcion:
                 raise InscripcionNoEncontrada("No tienes una inscripción activa.")
 
             try:
-                _devolver_cupo_atomico(actividad.pk)
+                if not _devolver_cupo_atomico(actividad.pk):
+                    raise ErrorServicio("No fue posible restituir el cupo disponible de la actividad")
             except Exception:
                 _coleccion_inscripciones().update_one(
                     {"_id": ObjectId(str(inscripcion.pk))},
