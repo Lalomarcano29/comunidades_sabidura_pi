@@ -28,7 +28,6 @@ urlpatterns = [
     path("perfil/", PerfilDetalleView.as_view(), name="perfil-detalle"),
     path("perfil/foto/", PerfilFotoView.as_view(), name="perfil-foto"),
     path("perfil/habilidades/", HabilidadesPerfilView.as_view(), name="perfil-habilidades"),
-    path("perfil/documentos/", DocumentosEntidadView.as_view(), name="perfil-documentos"),
 
     # Actividades
     path("actividades/", ActividadListCreateView.as_view(), name="actividades-list-create"),

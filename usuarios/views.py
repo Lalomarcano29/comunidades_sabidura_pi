@@ -1,68 +1,73 @@
-from django.core.exceptions import ValidationError as DjangoValidationError
-from drf_spectacular.utils import OpenApiResponse, extend_schema, inline_serializer
-from firebase_admin import auth as fb_auth
-from rest_framework import serializers, status
-from rest_framework.parsers import FormParser, MultiPartParser
-from rest_framework.permissions import IsAuthenticated, AllowAny
-from rest_framework.response import Response
-from rest_framework.views import APIView
-from .services import (
-    CredencialesInvalidas,
-    DemasiadosIntentos,
-    ServicioAutenticacionNoDisponible,
-    iniciar_sesion_firebase,
-    ActividadNoDisponible,
-    ArchivoInvalido,
-    InscripcionNoEncontrada,
-    SinCupos,
-    YaInscrito,
-    cancelar_inscripcion,
-    inscribir,
-    subir_documento,
-    subir_imagen,
-    enviar_correo_recuperacion,
-    ErrorServicio,
-)
-from .authentication import FirebaseTokenSinPerfil
-from .permissions import PuedePublicarActividad
+import logging
+
 from bson import ObjectId
 from bson.errors import InvalidId
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import IntegrityError
 from django.db.models import Q
 from django.utils import timezone
-from .geo import distancia_aproximada_km
-from .validators import limpiar_espacios
-from django.db import IntegrityError
+from drf_spectacular.utils import OpenApiResponse, extend_schema, inline_serializer
+from firebase_admin import auth as fb_auth
 from pymongo.errors import DuplicateKeyError
+from rest_framework import serializers, status
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
+from rest_framework.views import APIView
+
+from .authentication import FirebaseTokenSinPerfil
+from .geo import distancia_aproximada_km
 from .models import (
-    DatosEntidad,
-    DatosPersona,
-    TaxonomiaRef,
-    Usuario,
     Actividad,
     Clasificacion,
-    Horario,
-    Cupos,
     Costo,
-    Ubicacion,
-    PuntoGeoJSON,
     Creador,
+    Cupos,
+    DatosEntidad,
+    DatosPersona,
+    DocumentosVerificacion,
+    Horario,
+    PuntoGeoJSON,
+    TaxonomiaRef,
+    Ubicacion,
+    Usuario,
     VerificacionPublicador,
-    DocumentosVerificacion
 )
+from .permissions import PuedePublicarActividad
 from .serializers import (
+    ActividadSerializer,
     HabilidadesUpdateSerializer,
+    LoginSerializer,
     PerfilConsultaSerializer,
     PerfilUpdateSerializer,
-    RegistroUsuarioSerializer,
-    ActividadSerializer,
     ProximidadSerializer,
-    LoginSerializer,
     RecuperarPasswordSerializer,
+    RegistroUsuarioSerializer,
     SolicitudVerificacionPersonaSerializer,
 )
-from .services import ArchivoInvalido, subir_imagen
+from .services import (
+    ActividadNoDisponible,
+    ArchivoInvalido,
+    CredencialesInvalidas,
+    DemasiadosIntentos,
+    ErrorServicio,
+    InscripcionNoEncontrada,
+    ServicioAutenticacionNoDisponible,
+    SinCupos,
+    YaInscrito,
+    _firebase_app,
+    cancelar_inscripcion,
+    enviar_correo_recuperacion,
+    iniciar_sesion_firebase,
+    inscribir,
+    sincronizar_sala_chat_actividad,
+    subir_documento,
+    subir_imagen,
+)
+from .validators import limpiar_espacios
+
+logger = logging.getLogger(__name__)
 
 RESPUESTAS_HTTP_COMUNES = {
     401: OpenApiResponse(description="401 Unauthorized: Falta el token de autenticación o es inválido/expirado."),
@@ -98,15 +103,6 @@ def guardar_usuario_o_responder(
     if mensaje:
         datos = {**datos, "mensaje": mensaje}
     return Response(datos, status=status_code)
-
-
-def _telefono_en_uso(telefono: str, excluir_pk=None) -> bool:
-    if not telefono:
-        return False
-    consulta = Usuario.objects.filter(telefono=telefono)
-    if excluir_pk is not None:
-        consulta = consulta.exclude(pk=excluir_pk)
-    return consulta.exists()
 
 
 def construir_submodelos_registro(data: dict) -> tuple[DatosPersona | None, DatosEntidad | None]:
@@ -156,8 +152,10 @@ def aplicar_cambios_perfil(usuario: Usuario, data: dict) -> None:
 
 MENSAJE_LOGIN_FALLIDO = "No fue posible iniciar sesión. Verifica tus datos e inténtalo nuevamente."
 
+
 class LoginRateThrottle(AnonRateThrottle):
     scope = "login"
+
 
 class LoginView(APIView):
     authentication_classes = []
@@ -282,17 +280,17 @@ class CerrarSesionView(APIView):
         request=None,
         responses=respuestas_http({
             200: OpenApiResponse(description="200 OK: Sesión cerrada correctamente y tokens revocados."),
+            502: OpenApiResponse(description="502 Bad Gateway: No fue posible revocar los tokens en Firebase."),
         }),
     )
     def post(self, request):
         try:
-            fb_auth.revoke_refresh_tokens(request.user.firebase_uid)
-        except Exception as exc:
-            import logging
-            logging.getLogger(__name__).exception("Fallo al revocar tokens para UID %s", request.user.firebase_uid)
+            fb_auth.revoke_refresh_tokens(request.user.firebase_uid, app=_firebase_app())
+        except Exception:
+            logger.exception("Fallo al revocar tokens para UID %s", request.user.firebase_uid)
             return Response(
                 {"detail": "No fue posible revocar la sesión correctamente en el servidor."},
-                status=status.HTTP_502_BAD_GATEWAY
+                status=status.HTTP_502_BAD_GATEWAY,
             )
         return Response({"detail": "Sesión cerrada correctamente y tokens revocados."}, status=status.HTTP_200_OK)
 
@@ -419,57 +417,57 @@ class HabilidadesPerfilView(APIView):
 
 
 def crear_actividad_desde_datos(usuario: Usuario, data: dict) -> Actividad:
-    """Ensambla y guarda una Actividad a partir de datos validados, manejando la lógica de subdocumentos."""
-    clasificacion_data = data['clasificacion']
+    """Ensambla y guarda una Actividad a partir de datos validados."""
+    clasificacion_data = data["clasificacion"]
     clasificacion = Clasificacion(
-        categoria=TaxonomiaRef(**clasificacion_data['categoria']),
-        nivel_esfuerzo=TaxonomiaRef(**clasificacion_data['nivel_esfuerzo']),
-        accesibilidad=[TaxonomiaRef(**a) for a in clasificacion_data.get('accesibilidad', [])]
+        categoria=TaxonomiaRef(**clasificacion_data["categoria"]),
+        nivel_esfuerzo=TaxonomiaRef(**clasificacion_data["nivel_esfuerzo"]),
+        accesibilidad=[TaxonomiaRef(**a) for a in clasificacion_data.get("accesibilidad", [])],
     )
 
-    horario = Horario(**data['horario'])
-    cupos = Cupos(total=data['cupos']['total'], disponible=data['cupos']['total'])
-    costo_data = data.get('costo') or {'monto': 0}
+    horario = Horario(**data["horario"])
+    cupos = Cupos(total=data["cupos"]["total"], disponible=data["cupos"]["total"])
+    costo_data = data.get("costo") or {"monto": 0}
     costo = Costo(**costo_data)
 
     ubicacion = None
-    if data.get('ubicacion'):
-        u_data = data['ubicacion']
-        punto = PuntoGeoJSON(coordinates=u_data['geo_exacta']['coordinates'])
+    if data.get("ubicacion"):
+        u_data = data["ubicacion"]
+        punto = PuntoGeoJSON(coordinates=u_data["geo_exacta"]["coordinates"])
         ubicacion = Ubicacion(
-            comuna=u_data['comuna'],
-            direccion_privada=u_data['direccion_privada'],
-            geo_exacta=punto
+            comuna=u_data["comuna"],
+            direccion_privada=u_data["direccion_privada"],
+            geo_exacta=punto,
         )
 
     creador = Creador(
         usuario_id=usuario.pk,
         nombre_mostrar=usuario.nombre_mostrar,
-        tipo_cuenta=usuario.tipo_cuenta
+        tipo_cuenta=usuario.tipo_cuenta,
     )
 
     actividad = Actividad(
-        titulo=data['titulo'],
-        descripcion=data['descripcion'],
-        modalidad=data['modalidad'],
+        titulo=data["titulo"],
+        descripcion=data["descripcion"],
+        modalidad=data["modalidad"],
         clasificacion=clasificacion,
         horario=horario,
         cupos=cupos,
         costo=costo,
         ubicacion=ubicacion,
         creador=creador,
-        estado=Actividad.Estado.PUBLICADA
+        estado=Actividad.Estado.PUBLICADA,
     )
-    
+
     actividad.save()
+    sincronizar_sala_chat_actividad(actividad)
     return actividad
 
 
 class ActividadListCreateView(APIView):
-
     def get_permissions(self):
         """Todos los autenticados pueden ver (GET), solo publicadores pueden crear (POST)."""
-        if self.request.method == 'POST':
+        if self.request.method == "POST":
             return [IsAuthenticated(), PuedePublicarActividad()]
         return [IsAuthenticated()]
 
@@ -477,8 +475,8 @@ class ActividadListCreateView(APIView):
         summary="Listar catálogo de actividades",
         description="Obtiene todas las actividades publicadas. Admite filtro opcional ?comuna=. Disponible para cualquier usuario autenticado.",
         responses=respuestas_http({
-            200: ActividadSerializer(many=True)
-        })
+            200: ActividadSerializer(many=True),
+        }),
     )
     def get(self, request):
         actividades = Actividad.objects.filter(
@@ -501,7 +499,7 @@ class ActividadListCreateView(APIView):
             201: ActividadSerializer,
             400: OpenApiResponse(description="400 Bad Request: Errores de validación."),
             403: OpenApiResponse(description="403 Forbidden: El usuario no es publicador."),
-        })
+        }),
     )
     def post(self, request):
         serializer = ActividadSerializer(data=request.data)
@@ -532,20 +530,23 @@ class ActividadFotoView(APIView):
         description="Adjunta una imagen a una actividad. Debes ser el creador de la misma.",
         request=inline_serializer(
             name="PortadaUploadRequest",
-            fields={"foto": serializers.ImageField(required=True, help_text="Archivo de imagen (jpg, png, webp)")}
+            fields={"foto": serializers.ImageField(required=True, help_text="Archivo de imagen (jpg, png, webp)")},
         ),
         responses=respuestas_http({
-            200: ActividadSerializer,  # <-- Ahora devolverá la Actividad, no el Perfil
+            200: ActividadSerializer,
             400: OpenApiResponse(description="400 Bad Request: Archivo faltante o rechazado."),
             404: OpenApiResponse(description="404 Not Found: Actividad no encontrada o no te pertenece."),
             415: OpenApiResponse(description="415 Unsupported Media Type."),
-        })
+        }),
     )
     def post(self, request, actividad_id):
         try:
-            # Aseguramos que la actividad existe y le pertenece al usuario
-            actividad = Actividad.objects.get(pk=actividad_id, creador__usuario_id=request.user.pk)
-        except Actividad.DoesNotExist:
+            oid = ObjectId(str(actividad_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "Actividad no encontrada o no tienes permiso."}, status=status.HTTP_404_NOT_FOUND)
+
+        actividad = Actividad.objects.filter(pk=oid, creador__usuario_id=request.user.pk).first()
+        if not actividad:
             return Response({"detail": "Actividad no encontrada o no tienes permiso."}, status=status.HTTP_404_NOT_FOUND)
 
         archivo = request.FILES.get("foto") or request.FILES.get("imagen_portada")
@@ -559,7 +560,7 @@ class ActividadFotoView(APIView):
 
         actividad.imagen_portada = imagen_embebida
         actividad.save()
-        return Response(ActividadSerializer(actividad).data, status=status.HTTP_200_OK)
+        return Response(ActividadSerializer(actividad, context={"request": request}).data, status=status.HTTP_200_OK)
 
 
 class DocumentosEntidadView(APIView):
@@ -575,27 +576,29 @@ class DocumentosEntidadView(APIView):
                 "erut": serializers.FileField(required=True),
                 "documento_representacion": serializers.FileField(required=True),
                 "cedula_anverso": serializers.FileField(required=True),
-                "cedula_reverso": serializers.FileField(required=True)
-            }
+                "cedula_reverso": serializers.FileField(required=True),
+            },
         ),
         responses=respuestas_http({
             200: PerfilConsultaSerializer,
-            400: OpenApiResponse(description="400 Bad Request: Faltan archivos obligatorios o son inválidos."),
-        })
+            400: OpenApiResponse(description="400 Bad Request: Faltan archivos obligatorios, son inválidos o la organización ya está verificada."),
+        }),
     )
     def post(self, request):
         usuario = request.user
         if usuario.tipo_cuenta not in (Usuario.TipoCuenta.EMPRESA, Usuario.TipoCuenta.INSTITUCION):
             return Response({"detail": "Este endpoint es exclusivo para empresas o instituciones."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Validación estricta: los 4 son obligatorios según el Product Owner
+        if usuario.verificacion_publicador and usuario.verificacion_publicador.estado == VerificacionPublicador.Estado.APROBADA:
+            return Response({"detail": "La organización ya se encuentra verificada."}, status=status.HTTP_400_BAD_REQUEST)
+
         campos_requeridos = ["erut", "documento_representacion", "cedula_anverso", "cedula_reverso"]
         faltantes = [c for c in campos_requeridos if c not in request.FILES]
-        
+
         if faltantes:
             return Response(
-                {campo: ["Este documento es obligatorio para la revisión."] for campo in faltantes}, 
-                status=status.HTTP_400_BAD_REQUEST
+                {campo: ["Este documento es obligatorio para la revisión."] for campo in faltantes},
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
         if not usuario.verificacion_publicador:
@@ -636,20 +639,20 @@ class SolicitudVerificacionPersonaView(APIView):
                 "rut_numero": serializers.IntegerField(required=True),
                 "rut_dv": serializers.CharField(required=True),
                 "cedula_anverso": serializers.FileField(required=True),
-                "cedula_reverso": serializers.FileField(required=True)
-            }
+                "cedula_reverso": serializers.FileField(required=True),
+            },
         ),
         responses=respuestas_http({
             200: PerfilConsultaSerializer,
             400: OpenApiResponse(description="400 Bad Request: Archivos o RUT inválidos."),
-        })
+        }),
     )
     def post(self, request):
         usuario = request.user
         if usuario.tipo_cuenta != Usuario.TipoCuenta.PERSONA:
             return Response({"detail": "Solo personas pueden usar este endpoint."}, status=status.HTTP_400_BAD_REQUEST)
 
-        if usuario.verificacion_publicador and usuario.verificacion_publicador.estado == "aprobada":
+        if usuario.verificacion_publicador and usuario.verificacion_publicador.estado == VerificacionPublicador.Estado.APROBADA:
             return Response({"detail": "Tu perfil ya está verificado."}, status=status.HTTP_400_BAD_REQUEST)
 
         serializer = SolicitudVerificacionPersonaSerializer(data=request.data)
@@ -671,7 +674,7 @@ class SolicitudVerificacionPersonaView(APIView):
             )
         elif not usuario.verificacion_publicador.documentos:
             usuario.verificacion_publicador.documentos = DocumentosVerificacion()
-        
+
         usuario.verificacion_publicador.rut = datos["rut_completo"]
         usuario.verificacion_publicador.documentos.cedula_anverso = anverso
         usuario.verificacion_publicador.documentos.cedula_reverso = reverso
@@ -732,6 +735,7 @@ class ActividadInscripcionView(APIView):
             "Registra o reactiva la inscripción del usuario autenticado en una actividad publicada "
             "descontando atómicamente 1 cupo en MongoDB Atlas."
         ),
+        request=None,
         responses=respuestas_http({
             201: OpenApiResponse(description="201 Created: Inscripción confirmada y cupo descontado."),
             400: OpenApiResponse(description="400 Bad Request: ID inválido o actividad no disponible."),
@@ -872,12 +876,13 @@ class ActividadesCercanasView(APIView):
 class RecuperarPasswordView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
-    throttle_classes = [LoginRateThrottle]  # Reutilizamos el límite de intentos del Login
+    throttle_classes = [LoginRateThrottle]
 
     @extend_schema(
         summary="Solicitar recuperación de contraseña",
         description="Envía un correo de restablecimiento vía Firebase si el email existe.",
         request=RecuperarPasswordSerializer,
+        auth=[],
         responses=respuestas_http({
             200: OpenApiResponse(description="Siempre devuelve 200 para evitar enumeración de correos (seguridad)."),
         }),
@@ -891,10 +896,9 @@ class RecuperarPasswordView(APIView):
             enviar_correo_recuperacion(correo)
         except (ServicioAutenticacionNoDisponible, ErrorServicio):
             # Por seguridad (OWASP), siempre se devuelve un 200 genérico aunque falle o el correo no exista.
-            # Esto previene que un atacante descubra qué correos están registrados.
             pass
 
         return Response(
             {"detail": "Si el correo está registrado, en breve recibirás instrucciones para restablecer tu contraseña."},
-            status=status.HTTP_200_OK
+            status=status.HTTP_200_OK,
         )

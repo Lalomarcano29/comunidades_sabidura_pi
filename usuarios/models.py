@@ -85,29 +85,9 @@ class DatosPersona(EmbeddedModel):
 
 
 class DatosEntidad(EmbeddedModel):
-    rut=models.CharField(max_length=12)
+    rut = models.CharField(max_length=12, default="")
     razon_social = models.CharField(max_length=200, validators=[validar_nombre_mostrar])
     fecha_creacion = models.DateField()
-
-    def full_clean(self, exclude=None, validate_unique=True, validate_constraints=True):
-        try:
-            super().full_clean(
-                exclude=exclude,
-                validate_unique=validate_unique,
-                validate_constraints=validate_constraints,
-            )
-        except ValidationError as exc:
-            if not hasattr(exc, "error_dict"):
-                raise
-            # Se permite que la cuenta se cree sin documentos inicialmente
-            opcionales = ("erut", "documento_representacion", "cedula_anverso", "cedula_reverso")
-            errores_reales = {
-                campo: msgs
-                for campo, msgs in exc.error_dict.items()
-                if not (campo in opcionales and getattr(self, campo, None) is None)
-            }
-            if errores_reales:
-                raise ValidationError(errores_reales)
 
 
 class DocumentosVerificacion(EmbeddedModel):
@@ -126,20 +106,12 @@ class DocumentosVerificacion(EmbeddedModel):
         except ValidationError as exc:
             if not hasattr(exc, "error_dict"):
                 raise
-            errores_reales = {}
-            for campo, msgs in exc.error_dict.items():
-                if campo == "revision_admin" and getattr(self, "revision_admin", None) is None:
-                    continue
-                if campo == "documentos" and self.documentos is not None:
-                    campos_doc = ("erut", "documento_representacion", "cedula_anverso", "cedula_reverso")
-                    docs_validos = all(
-                        getattr(self.documentos, f, None) is None
-                        or isinstance(getattr(self.documentos, f, None), DocumentoPrivado)
-                        for f in campos_doc
-                    )
-                    if docs_validos:
-                        continue
-                errores_reales[campo] = msgs
+            opcionales = ("erut", "documento_representacion", "cedula_anverso", "cedula_reverso")
+            errores_reales = {
+                campo: msgs
+                for campo, msgs in exc.error_dict.items()
+                if not (campo in opcionales and getattr(self, campo, None) is None)
+            }
             if errores_reales:
                 raise ValidationError(errores_reales)
 
@@ -172,11 +144,20 @@ class VerificacionPublicador(EmbeddedModel):
         except ValidationError as exc:
             if not hasattr(exc, "error_dict"):
                 raise
-            errores_reales = {
-                campo: msgs
-                for campo, msgs in exc.error_dict.items()
-                if not (campo == "revision_admin" and getattr(self, "revision_admin", None) is None)
-            }
+            errores_reales = {}
+            for campo, msgs in exc.error_dict.items():
+                if campo == "revision_admin" and getattr(self, "revision_admin", None) is None:
+                    continue
+                if campo == "documentos" and self.documentos is not None:
+                    campos_doc = ("erut", "documento_representacion", "cedula_anverso", "cedula_reverso")
+                    docs_validos = all(
+                        getattr(self.documentos, f, None) is None
+                        or isinstance(getattr(self.documentos, f, None), DocumentoPrivado)
+                        for f in campos_doc
+                    )
+                    if docs_validos:
+                        continue
+                errores_reales[campo] = msgs
             if errores_reales:
                 raise ValidationError(errores_reales)
 
