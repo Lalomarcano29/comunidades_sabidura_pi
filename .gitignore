@@ -1,4 +1,4 @@
-﻿# Entornos virtuales de Python
+# Entornos virtuales de Python
 .venv/
 venv/
 env/
@@ -15,6 +15,8 @@ build/
 
 # Configuración, credenciales y archivos locales
 .env
+.env.local
+.env.*.local
 .env.*
 !.env.example
 *-firebase-adminsdk-*.json
