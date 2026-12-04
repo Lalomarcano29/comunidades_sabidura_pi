@@ -2,33 +2,35 @@
 .venv/
 venv/
 env/
+
+# Python y Django
 __pycache__/
-*.pyc
+*.py[cod]
 db.sqlite3
 
-# Dependencias de Node/React
+# React y Vite
 node_modules/
+dist/
+build/
+
+# Configuración, credenciales y archivos locales
 .env
 .env.*
 !.env.example
-dist/
-build/
+*-firebase-adminsdk-*.json
+*.local.*
 
 # Archivos multimedia locales
 media/
 !media/.gitkeep
 
-# Logs y Pruebas
+# Logs y pruebas
 *.log
 htmlcov/
 .coverage
 .pytest_cache/
 coverage/
 
-#Archivos de Sistema Operativo
+# Archivos del sistema
 .DS_Store
 Thumbs.db
-
-#Archivo firebase
-*-firebase-adminsdk-*.json
-*.local.*
