@@ -7,7 +7,28 @@ function urlApi(ruta) {
 
   return `${apiUrl}${ruta}`;
 }
+function textoDelError(datos) {
+  if (typeof datos === "string") return datos.trim();
+  if (!datos || typeof datos !== "object") return "";
 
+  return Object.values(datos).map(textoDelError).filter(Boolean).join(" ");
+}
+
+async function leerErrorDjango(respuesta) {
+  const datos = await respuesta.json().catch(() => null);
+  const mensaje = textoDelError(datos?.detail) || textoDelError(datos);
+
+  return new Error(mensaje || `Django respondió con HTTP ${respuesta.status}.`);
+}
+export async function obtenerCatalogoHabilidades() {
+  const respuesta = await fetch(urlApi("/api/taxonomias/?tipo=habilidad"));
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
 export async function obtenerMiPerfil(usuarioFirebase) {
   const token = await usuarioFirebase.getIdToken();
 
@@ -39,6 +60,62 @@ export async function registrarPerfil(usuarioFirebase, datosPerfil) {
     const error = new Error(`Django respondió con HTTP ${respuesta.status}.`);
     error.status = respuesta.status;
     throw error;
+  }
+
+  return respuesta.json();
+}
+export async function actualizarMiPerfil(usuarioFirebase, cambios) {
+  const token = await usuarioFirebase.getIdToken();
+
+  const respuesta = await fetch(urlApi("/api/perfil/"), {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(cambios),
+  });
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+export async function actualizarFotoPerfil(usuarioFirebase, archivo) {
+  const token = await usuarioFirebase.getIdToken();
+  const datos = new FormData();
+  datos.append("foto", archivo);
+
+  const respuesta = await fetch(urlApi("/api/perfil/foto/"), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: datos,
+  });
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+
+export async function actualizarHabilidadesPerfil(
+  usuarioFirebase,
+  habilidades,
+) {
+  const token = await usuarioFirebase.getIdToken();
+  const respuesta = await fetch(urlApi("/api/perfil/habilidades/"), {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ habilidades }),
+  });
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
   }
 
   return respuesta.json();
