@@ -57,8 +57,15 @@ export async function registrarPerfil(usuarioFirebase, datosPerfil) {
   });
 
   if (!respuesta.ok) {
-    const error = new Error(`Django respondió con HTTP ${respuesta.status}.`);
+    const datosError = await respuesta.json().catch(() => null);
+    const error = new Error(
+      typeof datosError?.detail === "string"
+        ? datosError.detail
+        : `Django respondió con HTTP ${respuesta.status}.`,
+    );
+
     error.status = respuesta.status;
+    error.datos = datosError;
     throw error;
   }
 

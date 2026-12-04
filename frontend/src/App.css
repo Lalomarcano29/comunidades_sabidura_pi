@@ -277,3 +277,34 @@
 .perfil-habilidades p {
   margin: 0;
 }
+.registro-tipos {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+}
+
+.registro-tipos__opcion {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 0 12px;
+  border: 1px solid #ced8cf;
+  border-radius: 12px;
+  background: #fffefa;
+  color: #172526;
+}
+
+.registro-tipos__opcion input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: #07532c;
+}
+
+.registro-tipos__opcion:focus-within {
+  outline: 2px solid #07532c;
+  outline-offset: 2px;
+}
