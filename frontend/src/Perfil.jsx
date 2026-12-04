@@ -3,21 +3,36 @@ import {
   actualizarMiPerfil,
   actualizarFotoPerfil,
   actualizarHabilidadesPerfil,
+  obtenerCatalogoHabilidades,
 } from "./api.js";
+
 import { auth } from "./firebase.js";
 
 export default function Perfil({ perfil, onPerfilActualizado }) {
   const [editando, setEditando] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [mensaje, setMensaje] = useState("");
+  const [errorFoto, setErrorFoto] = useState("");
   const [borradorHabilidades, setBorradorHabilidades] = useState(null);
   const [nuevaHabilidad, setNuevaHabilidad] = useState("");
+  const [catalogoHabilidades, setCatalogoHabilidades] = useState([]);
+  const [cargandoCatalogo, setCargandoCatalogo] = useState(false);
 
   const nombre = perfil.nombre_mostrar;
   const foto = perfil.foto_perfil?.url;
   const biografia = perfil.biografia?.trim() || "";
   const persona = perfil.datos_persona;
   const habilidades = perfil.habilidades_destacadas ?? [];
+  const hoy = new Date();
+  const anioLimite = hoy.getFullYear() - 18;
+  const mesLimite = hoy.getMonth();
+  const ultimoDiaDelMes = new Date(anioLimite, mesLimite + 1, 0).getDate();
+  const diaLimite = Math.min(hoy.getDate(), ultimoDiaDelMes);
+  const fechaMaximaNacimiento = [
+    anioLimite,
+    String(mesLimite + 1).padStart(2, "0"),
+    String(diaLimite).padStart(2, "0"),
+  ].join("-");
 
   async function guardarDatos(e) {
     e.preventDefault();
@@ -30,8 +45,15 @@ export default function Perfil({ perfil, onPerfilActualizado }) {
     }
 
     const datos = new FormData(e.currentTarget);
+    const nombreMostrar = datos.get("nombre_mostrar").trim();
+
+    if (!nombreMostrar) {
+      setMensaje("Escribe un nombre para mostrar.");
+      return;
+    }
+
     const cambios = {
-      nombre_mostrar: datos.get("nombre_mostrar").trim(),
+      nombre_mostrar: nombreMostrar,
       biografia: datos.get("biografia").trim(),
     };
 
@@ -74,6 +96,11 @@ export default function Perfil({ perfil, onPerfilActualizado }) {
       return;
     }
 
+    if (archivo.size > 5 * 1024 * 1024) {
+      setErrorFoto("La fotografía no puede superar los 5 MB.");
+      return;
+    }
+
     setGuardando(true);
     setMensaje("");
 
@@ -88,46 +115,70 @@ export default function Perfil({ perfil, onPerfilActualizado }) {
       setGuardando(false);
     }
   }
-  function abrirEditorHabilidades() {
-    setBorradorHabilidades([...habilidades]);
-    setNuevaHabilidad("");
+  async function abrirEditorHabilidades() {
+    if (cargandoCatalogo) return;
+
+    setCargandoCatalogo(true);
     setMensaje("");
+
+    try {
+      const catalogo = await obtenerCatalogoHabilidades();
+      setCatalogoHabilidades(catalogo);
+      setBorradorHabilidades([...habilidades]);
+      setNuevaHabilidad("");
+    } catch (error) {
+      setMensaje(error.message);
+    } finally {
+      setCargandoCatalogo(false);
+    }
   }
 
   function agregarHabilidad() {
-    const nombre = nuevaHabilidad.trim();
-    if (!nombre) return;
-
-    const repetida = borradorHabilidades.some(
-      (habilidad) =>
-        habilidad.nombre.trim().toLowerCase() === nombre.toLowerCase(),
+    const seleccionada = catalogoHabilidades.find(
+      (habilidad) => habilidad.id === nuevaHabilidad,
     );
+    if (!seleccionada) return;
 
-    if (repetida) {
+    if (
+      borradorHabilidades.some(
+        (habilidad) => habilidad.taxonomia_id === seleccionada.id,
+      )
+    ) {
       setMensaje("Esa habilidad u oficio ya está en la lista.");
       return;
     }
 
-    const bytes = crypto.getRandomValues(new Uint8Array(12));
-    const taxonomia_id = Array.from(bytes, (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
-
-    setBorradorHabilidades([...borradorHabilidades, { taxonomia_id, nombre }]);
+    setBorradorHabilidades([
+      ...borradorHabilidades,
+      { taxonomia_id: seleccionada.id, nombre: seleccionada.nombre },
+    ]);
     setNuevaHabilidad("");
     setMensaje("");
   }
-
   async function guardarHabilidades(e) {
     e.preventDefault();
     if (guardando) return;
 
-    if (nuevaHabilidad.trim()) {
-      setMensaje("Pulsa Agregar para incluir el nombre que escribiste.");
+    if (nuevaHabilidad) {
+      setMensaje("Pulsa Agregar para incluir la habilidad seleccionada.");
       return;
     }
 
+    const noDisponible = borradorHabilidades.find(
+      (habilidad) =>
+        !catalogoHabilidades.some(
+          (opcion) => opcion.id === habilidad.taxonomia_id,
+        ),
+    );
+
+    if (noDisponible) {
+      setMensaje(
+        `Quita "${noDisponible.nombre}" de tu lista antes de guardar. Si aparece en el catálogo, puedes volver a agregarla desde el selector.`,
+      );
+      return;
+    }
     const usuario = auth.currentUser;
+
     if (!usuario) {
       setMensaje("Vuelve a iniciar sesión para guardar las habilidades.");
       return;
@@ -179,7 +230,24 @@ export default function Perfil({ perfil, onPerfilActualizado }) {
                 accept="image/jpeg,image/png,image/webp"
                 required
                 disabled={guardando}
+                aria-invalid={Boolean(errorFoto)}
+                aria-describedby={errorFoto ? "error-foto" : undefined}
+                onChange={(e) => {
+                  const archivo = e.currentTarget.files?.[0];
+                  if (archivo && archivo.size > 5 * 1024 * 1024) {
+                    e.currentTarget.value = "";
+                    setErrorFoto("La fotografía no puede superar los 5 MB.");
+                    return;
+                  }
+
+                  setErrorFoto("");
+                }}
               />
+              {errorFoto && (
+                <p id="error-foto" role="alert">
+                  {errorFoto}
+                </p>
+              )}
             </div>
 
             <button
@@ -235,6 +303,7 @@ export default function Perfil({ perfil, onPerfilActualizado }) {
                     id="perfil-nacimiento"
                     name="fecha_nacimiento"
                     type="date"
+                    max={fechaMaximaNacimiento}
                     defaultValue={persona.fecha_nacimiento}
                     required
                   />
@@ -339,12 +408,23 @@ export default function Perfil({ perfil, onPerfilActualizado }) {
 
                 <div className="form-field">
                   <label htmlFor="nueva-habilidad">Habilidad u oficio</label>
-                  <input
+                  <select
                     id="nueva-habilidad"
                     value={nuevaHabilidad}
                     onChange={(e) => setNuevaHabilidad(e.target.value)}
-                    maxLength={100}
-                  />
+                    disabled={catalogoHabilidades.length === 0}
+                  >
+                    <option value="">
+                      {catalogoHabilidades.length === 0
+                        ? "No hay habilidades disponibles"
+                        : "Selecciona una habilidad u oficio"}
+                    </option>
+                    {catalogoHabilidades.map(({ id, nombre }) => (
+                      <option key={id} value={id}>
+                        {nombre}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <button

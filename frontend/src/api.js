@@ -7,7 +7,28 @@ function urlApi(ruta) {
 
   return `${apiUrl}${ruta}`;
 }
+function textoDelError(datos) {
+  if (typeof datos === "string") return datos.trim();
+  if (!datos || typeof datos !== "object") return "";
 
+  return Object.values(datos).map(textoDelError).filter(Boolean).join(" ");
+}
+
+async function leerErrorDjango(respuesta) {
+  const datos = await respuesta.json().catch(() => null);
+  const mensaje = textoDelError(datos?.detail) || textoDelError(datos);
+
+  return new Error(mensaje || `Django respondió con HTTP ${respuesta.status}.`);
+}
+export async function obtenerCatalogoHabilidades() {
+  const respuesta = await fetch(urlApi("/api/taxonomias/?tipo=habilidad"));
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
 export async function obtenerMiPerfil(usuarioFirebase) {
   const token = await usuarioFirebase.getIdToken();
 
@@ -56,7 +77,7 @@ export async function actualizarMiPerfil(usuarioFirebase, cambios) {
   });
 
   if (!respuesta.ok) {
-    throw new Error(`Django respondió con HTTP ${respuesta.status}.`);
+    throw await leerErrorDjango(respuesta);
   }
 
   return respuesta.json();
@@ -73,13 +94,16 @@ export async function actualizarFotoPerfil(usuarioFirebase, archivo) {
   });
 
   if (!respuesta.ok) {
-    throw new Error(`Django respondió con HTTP ${respuesta.status}.`);
+    throw await leerErrorDjango(respuesta);
   }
 
   return respuesta.json();
 }
 
-export async function actualizarHabilidadesPerfil(usuarioFirebase, habilidades) {
+export async function actualizarHabilidadesPerfil(
+  usuarioFirebase,
+  habilidades,
+) {
   const token = await usuarioFirebase.getIdToken();
   const respuesta = await fetch(urlApi("/api/perfil/habilidades/"), {
     method: "PUT",
@@ -91,7 +115,7 @@ export async function actualizarHabilidadesPerfil(usuarioFirebase, habilidades) 
   });
 
   if (!respuesta.ok) {
-    throw new Error(`Django respondió con HTTP ${respuesta.status}.`);
+    throw await leerErrorDjango(respuesta);
   }
 
   return respuesta.json();
