@@ -1,4 +1,5 @@
 import logging
+import unicodedata
 
 from bson import ObjectId
 from bson.errors import InvalidId
@@ -6,7 +7,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError
 from django.db.models import Q
 from django.utils import timezone
-from drf_spectacular.utils import OpenApiResponse, extend_schema, inline_serializer
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, inline_serializer
 from firebase_admin import auth as fb_auth
 from pymongo.errors import DuplicateKeyError
 from rest_framework import serializers, status
@@ -29,6 +30,7 @@ from .models import (
     DocumentosVerificacion,
     Horario,
     PuntoGeoJSON,
+    Taxonomia,
     TaxonomiaRef,
     Ubicacion,
     Usuario,
@@ -45,6 +47,8 @@ from .serializers import (
     RecuperarPasswordSerializer,
     RegistroUsuarioSerializer,
     SolicitudVerificacionPersonaSerializer,
+    TaxonomiaCatalogoSerializer,
+    TaxonomiaFiltroSerializer,
 )
 from .services import (
     ActividadNoDisponible,
@@ -359,6 +363,86 @@ class PerfilFotoView(APIView):
 
         request.user.foto_perfil = imagen_embebida
         return guardar_usuario_o_responder(request.user)
+
+
+def _normalizar_busqueda(texto: str) -> str:
+    """Elimina tildes/diacríticos y normaliza espacios y mayúsculas para búsqueda."""
+    limpio = limpiar_espacios(texto)
+    descompuesto = unicodedata.normalize("NFD", limpio)
+    sin_tildes = "".join(c for c in descompuesto if unicodedata.category(c) != "Mn")
+    return sin_tildes.casefold()
+
+
+class TaxonomiaListView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    @extend_schema(
+        summary="Consultar catálogos de taxonomías",
+        description=(
+            "Retorna las taxonomías activas del sistema (categoria, nivel_esfuerzo, accesibilidad, "
+            "habilidad, motivo_reporte). Si se indica ?tipo=, devuelve una lista plana; si se omite, "
+            "las devuelve agrupadas por tipo. Admite búsqueda por texto con ?q= insensible a tildes."
+        ),
+        parameters=[
+            OpenApiParameter(
+                name="tipo",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                enum=[clave for clave, _ in Taxonomia.Tipo.choices],
+                description="Filtra por un catálogo específico.",
+            ),
+            OpenApiParameter(
+                name="q",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Texto a buscar en nombre o descripción (insensible a tildes y mayúsculas).",
+            ),
+        ],
+        auth=[],
+        responses=respuestas_http({
+            200: TaxonomiaCatalogoSerializer(many=True),
+            400: OpenApiResponse(description="400 Bad Request: parámetro 'tipo' inválido."),
+        }),
+    )
+    def get(self, request):
+        filtro = TaxonomiaFiltroSerializer(data=request.query_params)
+        filtro.is_valid(raise_exception=True)
+
+        tipo = filtro.validated_data.get("tipo")
+        termino = limpiar_espacios(
+            filtro.validated_data.get("q") or filtro.validated_data.get("search") or ""
+        )
+
+        consulta = Taxonomia.objects.filter(activa=True)
+        if tipo:
+            consulta = consulta.filter(tipo=tipo)
+
+        items = list(consulta.order_by("nombre"))
+
+        if termino:
+            aguja = _normalizar_busqueda(termino)
+            coinciden_nombre = []
+            coinciden_descripcion = []
+            for item in items:
+                if aguja in _normalizar_busqueda(item.nombre):
+                    coinciden_nombre.append(item)
+                elif aguja in _normalizar_busqueda(item.descripcion):
+                    coinciden_descripcion.append(item)
+            items = coinciden_nombre + coinciden_descripcion
+
+        serializados = TaxonomiaCatalogoSerializer(items, many=True).data
+
+        if tipo:
+            return Response(serializados, status=status.HTTP_200_OK)
+
+        agrupadas = {clave: [] for clave, _ in Taxonomia.Tipo.choices}
+        for item in serializados:
+            agrupadas[item["tipo"]].append(item)
+
+        return Response(agrupadas, status=status.HTTP_200_OK)
 
 
 class HabilidadesPerfilView(APIView):
@@ -895,7 +979,6 @@ class RecuperarPasswordView(APIView):
         try:
             enviar_correo_recuperacion(correo)
         except (ServicioAutenticacionNoDisponible, ErrorServicio):
-            # Por seguridad (OWASP), siempre se devuelve un 200 genérico aunque falle o el correo no exista.
             pass
 
         return Response(

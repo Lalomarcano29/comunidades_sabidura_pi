@@ -14,6 +14,7 @@ from usuarios.views import (
     RegistroUsuarioView,
     RecuperarPasswordView,
     SolicitudVerificacionPersonaView,
+    TaxonomiaListView,
 )
 
 
@@ -23,6 +24,13 @@ urlpatterns = [
     path("auth/registro/", RegistroUsuarioView.as_view(), name="auth-registro"),
     path("auth/cerrar/", CerrarSesionView.as_view(), name="auth-cerrar"),
     path("auth/recuperar-clave/", RecuperarPasswordView.as_view(), name="auth-recuperar-clave"),
+
+    # Catálogos
+    # Catálogos (endpoint público: funciona sin sesión o con perfil aún incompleto en registro)
+    # - GET /api/taxonomias/                -> objeto agrupado por tipo (categoria, nivel_esfuerzo, accesibilidad, habilidad, motivo_reporte)
+    # - GET /api/taxonomias/?tipo=habilidad -> lista plana filtrada por ese tipo específico
+    # - GET /api/taxonomias/?q=texto        -> búsqueda por nombre o descripción insensible a tildes y mayúsculas (combinable con ?tipo=)
+    path("taxonomias/", TaxonomiaListView.as_view(), name="taxonomias-list"),
     
     # Perfil
     path("perfil/", PerfilDetalleView.as_view(), name="perfil-detalle"),

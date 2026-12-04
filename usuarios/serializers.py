@@ -2,7 +2,7 @@ from bson import ObjectId
 from rest_framework import serializers
 from .permissions import puede_publicar
 from django.core.exceptions import ValidationError as DjangoValidationError
-from .validators import separar_rut, validar_rut_partes
+from .validators import separar_rut, validar_rut_partes, normalizar_telefono_cl, validar_telefono_cl
 from .models import (
     Taxonomia,
     TaxonomiaRef,
@@ -190,6 +190,17 @@ class PerfilUpdateSerializer(serializers.Serializer):
     # Para Entidad
     razon_social = serializers.CharField(max_length=200, required=False)
 
+    def validate_telefono(self, value):
+        limpio = str(value or "").strip()
+        if not limpio:
+            return ""
+        normalizado = normalizar_telefono_cl(limpio)
+        try:
+            validar_telefono_cl(normalizado)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages) from exc
+        return normalizado
+
 class HabilidadesUpdateSerializer(serializers.Serializer):
     habilidades = TaxonomiaRefSerializer(many=True, max_length=MAX_HABILIDADES_USUARIO,)
 
@@ -332,3 +343,18 @@ class SolicitudVerificacionPersonaSerializer(serializers.Serializer):
         
         attrs["rut_completo"] = rut_completo
         return attrs
+
+
+class TaxonomiaCatalogoSerializer(serializers.ModelSerializer):
+    id = serializers.CharField(read_only=True, source="pk")
+
+    class Meta:
+        model = Taxonomia
+        fields = ["id", "tipo", "nombre", "slug", "descripcion"]
+        read_only_fields = fields
+
+
+class TaxonomiaFiltroSerializer(serializers.Serializer):
+    tipo = serializers.ChoiceField(choices=Taxonomia.Tipo.choices, required=False)
+    q = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
+    search = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
