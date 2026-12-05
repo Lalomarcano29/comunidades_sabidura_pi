@@ -1067,3 +1067,56 @@ class RecuperarPasswordView(APIView):
             {"detail": "Si el correo está registrado, en breve recibirás instrucciones para restablecer tu contraseña."},
             status=status.HTTP_200_OK,
         )
+
+
+class RenovarSesionView(APIView):
+    authentication_classes = []  # No requiere token Bearer en el header
+    permission_classes = [AllowAny]
+    throttle_classes = [LoginRateThrottle]
+
+    @extend_schema(
+        summary="Renovar sesión",
+        description="Recibe el refresh_token de Firebase, valida que la cuenta siga activa en nuestra base de datos, y devuelve nuevos tokens.",
+        request=inline_serializer(
+            name="RefreshRequest",
+            fields={"refresh_token": serializers.CharField(required=True)}
+        ),
+        responses=respuestas_http({
+            200: OpenApiResponse(description="200 OK: Sesión renovada con nuevos tokens y perfil actualizado."),
+            400: OpenApiResponse(description="400 Bad Request: Falta el refresh_token."),
+            401: OpenApiResponse(description="401 Unauthorized: El refresh_token es inválido, expirado, o la cuenta fue desactivada."),
+            403: OpenApiResponse(description="403 Forbidden: El usuario existe en Firebase pero no tiene perfil en MongoDB."),
+        }),
+    )
+    def post(self, request):
+        refresh_token = request.data.get("refresh_token")
+        if not refresh_token:
+            return Response({"detail": "Se requiere el refresh_token."}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            from .services import renovar_sesion_firebase, TokenFirebaseInvalido, ServicioAutenticacionNoDisponible
+            datos = renovar_sesion_firebase(refresh_token)
+        except TokenFirebaseInvalido:
+            return Response({"detail": "Tu sesión ha expirado o es inválida. Vuelve a iniciar sesión."}, status=status.HTTP_401_UNAUTHORIZED)
+        except ServicioAutenticacionNoDisponible:
+            return Response({"detail": "El servicio no está disponible temporalmente."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+        usuario = Usuario.objects.filter(firebase_uid=datos["user_id"]).first()
+
+        if usuario is None:
+            return Response({"detail": "Perfil no registrado en el sistema."}, status=status.HTTP_403_FORBIDDEN)
+        
+        # Validar si un admin desactivó la cuenta mientras el usuario tenía sesión abierta
+        if not usuario.is_active:
+            return Response({"detail": "Esta cuenta se encuentra desactivada o suspendida."}, status=status.HTTP_401_UNAUTHORIZED)
+
+        return Response(
+            {
+                "token_type": "Bearer",
+                "id_token": datos["id_token"],
+                "refresh_token": datos.get("refresh_token", ""),
+                "expires_in": int(datos.get("expires_in", 3600)),
+                "perfil": PerfilConsultaSerializer(usuario).data,
+            },
+            status=status.HTTP_200_OK,
+        )

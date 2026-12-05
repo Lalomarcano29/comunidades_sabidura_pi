@@ -684,3 +684,35 @@ def procesar_cancelacion_actividad(actividad_id) -> int:
         contador += 1
 
     return contador
+
+
+_FIREBASE_TOKEN_URL = "https://securetoken.googleapis.com/v1/token"
+
+def renovar_sesion_firebase(refresh_token: str) -> dict:
+    """
+    Intercambia un refresh_token válido por un nuevo id_token en Firebase Auth.
+    Devuelve: id_token, refresh_token, expires_in, user_id.
+    """
+    api_key = getattr(settings, "FIREBASE_WEB_API_KEY", "")
+    if not api_key:
+        raise ServicioAutenticacionNoDisponible("FIREBASE_WEB_API_KEY no configurada.")
+
+    try:
+        resp = requests.post(
+            _FIREBASE_TOKEN_URL,
+            params={"key": api_key},
+            json={"grant_type": "refresh_token", "refresh_token": refresh_token},
+            timeout=10,
+        )
+    except requests.RequestException as exc:
+        logger.warning("Fallo de red al contactar Firebase Auth Token API: %s", type(exc).__name__)
+        raise ServicioAutenticacionNoDisponible("Servicio de autenticación no disponible.") from exc
+
+    if resp.status_code == 200:
+        return resp.json()
+
+    # Si Firebase rechaza el refresh_token (inválido, revocado o expirado)
+    if resp.status_code in (400, 401, 403):
+        raise TokenFirebaseInvalido("El refresh token es inválido o ha sido revocado.")
+
+    raise ServicioAutenticacionNoDisponible("Error inesperado al renovar la sesión.")

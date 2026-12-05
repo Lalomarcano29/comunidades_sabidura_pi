@@ -15,12 +15,14 @@ from usuarios.views import (
     RecuperarPasswordView,
     SolicitudVerificacionPersonaView,
     TaxonomiaListView,
+    RenovarSesionView,
 )
 
 
 urlpatterns = [
     # Auth & Usuarios
     path("usuarios/login/", LoginView.as_view(), name="usuarios-login"),
+    path("usuarios/refresh/", RenovarSesionView.as_view(), name="usuarios-refresh"),
     path("auth/registro/", RegistroUsuarioView.as_view(), name="auth-registro"),
     path("auth/cerrar/", CerrarSesionView.as_view(), name="auth-cerrar"),
     path("auth/recuperar-clave/", RecuperarPasswordView.as_view(), name="auth-recuperar-clave"),
