@@ -245,3 +245,35 @@
   height: 100%;
   
 }
+.perfil-habilidades {
+  margin-top: 1.5rem;
+  padding: 1rem;
+  border: 1px solid var(--color-border, #d6d8d6);
+  border-radius: var(--radius-medium, 20px);
+  background-color: #f1f7e9;
+}
+
+.perfil-habilidades h3 {
+  margin: 0 0 0.75rem;
+  color: var(--color-primary-dark, #004d22);
+}
+
+.perfil-habilidades ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.perfil-habilidades li {
+  padding: 0.35rem 0.75rem;
+  border-radius: 1rem;
+  background-color: var(--color-primary-light, #dff7bc);
+  color: var(--color-primary-dark, #004d22);
+}
+
+.perfil-habilidades p {
+  margin: 0;
+}

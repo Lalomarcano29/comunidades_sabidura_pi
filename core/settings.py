@@ -150,13 +150,18 @@ FIREBASE_WEB_API_KEY = env("FIREBASE_WEB_API_KEY", default="")
 FIREBASE_AUTH_CLOCK_SKEW_SECONDS = env.int("FIREBASE_AUTH_CLOCK_SKEW_SECONDS", default=10)
 FIREBASE_AUTH_CHECK_REVOKED = env.bool("FIREBASE_AUTH_CHECK_REVOKED", default=True)
 
-# Inicializa Cloudinary
-cloudinary.config(
-    cloud_name=env("CLOUDINARY_CLOUD_NAME"),
-    api_key=env("CLOUDINARY_API_KEY"),
-    api_secret=env("CLOUDINARY_API_SECRET"),
-    secure=True
-)
+# Inicializa Cloudinary y expone credenciales en settings para servicios/comandos
+CLOUDINARY_CLOUD_NAME = env("CLOUDINARY_CLOUD_NAME", default="")
+CLOUDINARY_API_KEY = env("CLOUDINARY_API_KEY", default="")
+CLOUDINARY_API_SECRET = env("CLOUDINARY_API_SECRET", default="")
+
+if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+    cloudinary.config(
+        cloud_name=CLOUDINARY_CLOUD_NAME,
+        api_key=CLOUDINARY_API_KEY,
+        api_secret=CLOUDINARY_API_SECRET,
+        secure=True,
+    )
 
 # Configuración visual Swagger
 SPECTACULAR_SETTINGS = {
