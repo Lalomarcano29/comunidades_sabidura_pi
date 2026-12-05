@@ -39,6 +39,7 @@ from .models import (
 from .permissions import PuedePublicarActividad
 from .serializers import (
     ActividadSerializer,
+    ActividadUpdateSerializer,
     HabilidadesUpdateSerializer,
     LoginSerializer,
     PerfilConsultaSerializer,
@@ -60,6 +61,7 @@ from .services import (
     ServicioAutenticacionNoDisponible,
     SinCupos,
     YaInscrito,
+    procesar_cancelacion_actividad,
     _firebase_app,
     cancelar_inscripcion,
     enviar_correo_recuperacion,
@@ -799,6 +801,70 @@ class ActividadDetalleView(APIView):
 
         if not actividad:
             return Response({"detail": "Actividad no encontrada."}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response(ActividadSerializer(actividad, context={"request": request}).data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Editar o cancelar actividad",
+        description="Actualiza parcialmente los datos de la actividad (título, descripción, horario) o cambia su estado a 'cancelada'. Solo el creador puede realizar esta acción.",
+        request=ActividadUpdateSerializer,
+        responses=respuestas_http({
+            200: ActividadSerializer,
+            400: OpenApiResponse(description="400 Bad Request: Datos inválidos o la actividad ya está cancelada."),
+            404: OpenApiResponse(description="404 Not Found: Actividad no encontrada o no te pertenece."),
+        }),
+    )
+    def patch(self, request, actividad_id):
+        try:
+            oid = ObjectId(str(actividad_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "ID de actividad inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
+        actividad = Actividad.objects.filter(pk=oid, creador__usuario_id=request.user.pk).first()
+        if not actividad:
+            return Response({"detail": "Actividad no encontrada o no tienes permiso para editarla."}, status=status.HTTP_404_NOT_FOUND)
+
+        if actividad.estado == Actividad.Estado.CANCELADA:
+            return Response({"detail": "No se puede modificar una actividad que ya ha sido cancelada."}, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = ActividadUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        datos = serializer.validated_data
+
+        # Si el JSON viene vacío, simplemente devolvemos la actividad intacta
+        if not datos:
+            return Response(ActividadSerializer(actividad, context={"request": request}).data, status=status.HTTP_200_OK)
+
+        sincronizar_chat = False
+
+        if "titulo" in datos:
+            actividad.titulo = datos["titulo"]
+            sincronizar_chat = True
+            
+        if "descripcion" in datos:
+            actividad.descripcion = datos["descripcion"]
+            
+        if "horario" in datos:
+            actividad.horario.inicio = datos["horario"]["inicio"]
+            actividad.horario.fin = datos["horario"]["fin"]
+            # El campo duracion_minutos se recalcula automáticamente en el modelo al hacer save()
+
+        if "estado" in datos and datos["estado"] == Actividad.Estado.CANCELADA:
+            actividad.estado = Actividad.Estado.CANCELADA
+            sincronizar_chat = True
+
+        try:
+            actividad.save()
+        except DjangoValidationError as exc:
+            detalle = exc.message_dict if hasattr(exc, "message_dict") else {"detail": exc.messages}
+            return Response(detalle, status=status.HTTP_400_BAD_REQUEST)
+
+        # Si se modificó el título o se canceló, sincronizamos el documento en Firestore
+        if sincronizar_chat:
+            sincronizar_sala_chat_actividad(actividad)
+
+            if actividad.estado == Actividad.Estado.CANCELADA:
+                procesar_cancelacion_actividad(actividad.pk)
 
         return Response(ActividadSerializer(actividad, context={"request": request}).data, status=status.HTTP_200_OK)
 

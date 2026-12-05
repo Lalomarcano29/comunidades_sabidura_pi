@@ -648,3 +648,39 @@ def enviar_correo_recuperacion(correo: str) -> None:
     if resp.status_code != 200:
         logger.warning("Error enviando recuperación a Firebase: %s", resp.text)
         raise ErrorServicio("No fue posible procesar la solicitud de recuperación.")
+
+
+def procesar_cancelacion_actividad(actividad_id) -> int:
+    """
+    Busca todas las inscripciones confirmadas de una actividad cancelada,
+    las pasa a estado 'cancelada' y notifica a los usuarios afectados.
+    Retorna la cantidad de usuarios notificados.
+    """
+    inscripciones_afectadas = Inscripcion.objects.filter(
+        actividad_id=actividad_id,
+        estado=Inscripcion.Estado.CONFIRMADA
+    ).select_related('usuario')
+
+    ahora = timezone.now()
+    contador = 0
+
+    for inscripcion in inscripciones_afectadas:
+        # Cambiamos el estado
+        inscripcion.estado = Inscripcion.Estado.CANCELADA
+        inscripcion.fecha_cancelacion = ahora
+        inscripcion.save(update_fields=['estado', 'fecha_cancelacion'])
+
+        # Notificamos al usuario
+        crear_notificacion_usuario(
+            firebase_uid=inscripcion.usuario.firebase_uid,
+            titulo="Actividad suspendida",
+            mensaje=f"Lamentamos informarte que la actividad '{inscripcion.actividad_resumen.titulo}' ha sido cancelada por el organizador.",
+            tipo="actividad_cancelada",
+            metadata={
+                "actividad_id": str(actividad_id),
+                "inscripcion_id": str(inscripcion.pk),
+            },
+        )
+        contador += 1
+
+    return contador

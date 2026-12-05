@@ -358,3 +358,17 @@ class TaxonomiaFiltroSerializer(serializers.Serializer):
     tipo = serializers.ChoiceField(choices=Taxonomia.Tipo.choices, required=False)
     q = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
     search = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
+
+
+class ActividadUpdateSerializer(serializers.Serializer):
+    titulo = serializers.CharField(max_length=150, required=False)
+    descripcion = serializers.CharField(required=False)
+    horario = HorarioSerializer(required=False)
+    estado = serializers.ChoiceField(choices=[Actividad.Estado.CANCELADA], required=False)
+
+    def validate(self, attrs):
+        horario = attrs.get('horario')
+        if horario and horario['inicio'] and horario['fin']:
+            if horario['fin'] <= horario['inicio']:
+                raise serializers.ValidationError({"horario": "La fecha/hora de término debe ser posterior al inicio."})
+        return attrs
