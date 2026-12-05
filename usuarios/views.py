@@ -62,6 +62,7 @@ from .services import (
     ServicioAutenticacionNoDisponible,
     SinCupos,
     YaInscrito,
+    agregar_miembro_chat,
     procesar_cancelacion_actividad,
     _firebase_app,
     cancelar_inscripcion,
@@ -563,6 +564,7 @@ def crear_actividad_desde_datos(usuario: Usuario, data: dict) -> Actividad:
 
     actividad.save()
     sincronizar_sala_chat_actividad(actividad)
+    agregar_miembro_chat(actividad.pk, usuario.firebase_uid)
     return actividad
 
 
@@ -1120,3 +1122,40 @@ class RenovarSesionView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+class ModerarMensajeChatView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Ocultar mensaje del chat",
+        description="Marca un mensaje como oculto (oculto: true) en Firestore. Solo disponible para el organizador de la actividad o un administrador.",
+        request=None,
+        responses=respuestas_http({
+            200: OpenApiResponse(description="200 OK: Mensaje oculto exitosamente."),
+            403: OpenApiResponse(description="403 Forbidden: No tienes permiso para moderar esta sala."),
+            404: OpenApiResponse(description="404 Not Found: Actividad no encontrada o el mensaje no existe en Firestore."),
+        }),
+    )
+    def post(self, request, actividad_id, mensaje_id):
+        try:
+            oid = ObjectId(str(actividad_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "ID de actividad inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
+        actividad = Actividad.objects.filter(pk=oid).first()
+        if not actividad:
+            return Response({"detail": "Actividad no encontrada."}, status=status.HTTP_404_NOT_FOUND)
+
+        es_organizador = actividad.creador.usuario_id == request.user.pk
+        if not (es_organizador or request.user.es_admin):
+            return Response({"detail": "No tienes permiso para moderar esta sala de chat."}, status=status.HTTP_403_FORBIDDEN)
+
+        from .services import moderar_chat
+        # moderar_chat actualiza el documento agregando {oculto: True, moderado_por: admin_id}
+        exito = moderar_chat(actividad.pk, str(mensaje_id), request.user.pk)
+        
+        if not exito:
+            return Response({"detail": "El mensaje no existe en Firestore."}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response({"detail": "Mensaje ocultado exitosamente."}, status=status.HTTP_200_OK)
