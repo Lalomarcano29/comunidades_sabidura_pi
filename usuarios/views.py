@@ -9,6 +9,7 @@ from django.db.models import Q
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, inline_serializer
 from firebase_admin import auth as fb_auth
+from firebase_admin.exceptions import FirebaseError
 from pymongo.errors import DuplicateKeyError
 from rest_framework import serializers, status
 from rest_framework.parsers import FormParser, MultiPartParser
@@ -172,12 +173,12 @@ class LoginView(APIView):
         summary="Iniciar sesión",
         description=(
             "Verifica correo y contraseña con Firebase Auth. Si son correctos y la cuenta está activa, "
-            "devuelve el ID token, refresh token y el perfil. Ante cualquier fallo responde un mensaje genérico."
+            "devuelve el ID token, refresh token, custom token y el perfil. Ante cualquier fallo responde un mensaje genérico."
         ),
         request=LoginSerializer,
         auth=[],
         responses={
-            200: OpenApiResponse(description="200 OK: sesión autenticada (id_token, perfil, etc.)."),
+            200: OpenApiResponse(description="200 OK: sesión autenticada (id_token, firebase_custom_token, perfil, etc.)."),
             400: OpenApiResponse(description="400 Bad Request: campos vacíos o correo inválido."),
             401: OpenApiResponse(description="401 Unauthorized: fallo genérico (no revela si el correo existe)."),
             403: OpenApiResponse(description="403 Forbidden: credenciales válidas pero registro incompleto."),
@@ -220,12 +221,27 @@ class LoginView(APIView):
         if not usuario.is_active:
             return Response({"detail": MENSAJE_LOGIN_FALLIDO}, status=status.HTTP_401_UNAUTHORIZED)
 
+        # Generar Custom Token inyectando el rol (útil para reglas de Firestore)
+        try:
+            custom_token = fb_auth.create_custom_token(
+                usuario.firebase_uid,
+                {"rol": usuario.rol},
+                app=_firebase_app(),
+            )
+        except (FirebaseError, ValueError) as exc:
+            logger.error("Error generando custom token para UID %s: %s", usuario.firebase_uid, exc)
+            return Response(
+                {"detail": "El servicio de inicio de sesión no está disponible. Inténtalo más tarde."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
         return Response(
             {
                 "token_type": "Bearer",
                 "id_token": datos["idToken"],
                 "refresh_token": datos.get("refreshToken", ""),
                 "expires_in": int(datos.get("expiresIn", 3600)),
+                "firebase_custom_token": custom_token.decode("utf-8"),
                 "perfil": PerfilConsultaSerializer(usuario).data,
             },
             status=status.HTTP_200_OK,
