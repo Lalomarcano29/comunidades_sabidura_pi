@@ -206,11 +206,13 @@ def coleccion_actividad_chat(actividad_id):
 
 def sincronizar_sala_chat_actividad(actividad: Actividad) -> None:
     try:
+        creador = Usuario.objects.only("firebase_uid").get(pk=actividad.creador.usuario_id)
         _doc_actividad(actividad.pk).set(
             {
                 "actividad_id": str(actividad.pk),
                 "titulo": actividad.titulo,
                 "creador_usuario_id": str(actividad.creador.usuario_id),
+                "creador_firebase_uid": creador.firebase_uid,
                 "estado": actividad.estado,
                 "actualizado_en": fb_firestore.SERVER_TIMESTAMP,
             },
