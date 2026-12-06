@@ -354,7 +354,7 @@ class Usuario(models.Model):
     datos_persona = EmbeddedModelField(DatosPersona, null=True, blank=True, default=None)
     datos_entidad = EmbeddedModelField(DatosEntidad, null=True, blank=True, default=None)
     verificacion_publicador = EmbeddedModelField(VerificacionPublicador, null=True, blank=True, default=None)
-
+    privacidad_aceptada_en = models.DateTimeField(null=True, blank=True)
     actividades_favoritas = ArrayField(ObjectIdField(), default=list, blank=True)
     is_active = models.BooleanField(default=True)
     fecha_registro = models.DateTimeField(default=timezone.now)

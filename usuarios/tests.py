@@ -10,6 +10,7 @@ from django.urls import reverse
 from rest_framework.test import APIClient
 from rest_framework import status
 
+from usuarios.authentication import IdentidadFirebase
 from usuarios.models import (
     Actividad,
     Clasificacion,
@@ -279,3 +280,54 @@ class PermisosInscripcionTestCase(TransactionTestCase):
         response = self.client.post(url)
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(response.data["detail"], "Las organizaciones no pueden inscribirse en actividades.")
+
+
+class RegistroUsuarioTestCase(TransactionTestCase):
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Usuario.objects.all().delete()
+        self.client = APIClient()
+
+    @patch("usuarios.views.fb_auth.delete_user")
+    @patch("usuarios.views._firebase_app")
+    def test_registro_menor_de_edad_falla_y_hace_rollback(self, mock_firebase_app, mock_delete_user):
+        # 1. Simular la identidad temporal que Firebase Auth pasa a Django antes del registro
+        identidad = IdentidadFirebase(
+            firebase_uid="uid_menor_123",
+            correo="menor@ejemplo.com"
+        )
+        self.client.force_authenticate(user=identidad)
+
+        # 2. Crear fecha de nacimiento de alguien con 15 años
+        hace_15_anos = date.today() - timedelta(days=15 * 365)
+        
+        payload = {
+            "tipo_cuenta": "persona",
+            "nombre_mostrar": "Estudiante Joven",
+            "datos_persona": {
+                "nombres": "Juan",
+                "apellidos": "Pérez",
+                "fecha_nacimiento": hace_15_anos.strftime("%Y-%m-%d")
+            },
+            "acepta_privacidad": True
+        }
+
+        url = reverse("auth-registro")
+        response = self.client.post(url, payload, format="json")
+
+        # 3. Validar rechazo HTTP 400
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 4. Validar que el mensaje exacto viaje en el nodo correcto del JSON
+        self.assertIn("datos_persona", response.data)
+        self.assertIn("fecha_nacimiento", response.data["datos_persona"])
+        self.assertEqual(
+            response.data["datos_persona"]["fecha_nacimiento"][0],
+            "Usuario menor de edad, no puede registrarse."
+        )
+
+        # 5. Comprobar que Django no guardó el documento en MongoDB
+        self.assertFalse(Usuario.objects.filter(firebase_uid="uid_menor_123").exists())
+
+        # 6. Comprobar que el backend ordenó a Firebase borrar la cuenta huérfana
+        mock_delete_user.assert_called_once_with("uid_menor_123", app=mock_firebase_app.return_value)

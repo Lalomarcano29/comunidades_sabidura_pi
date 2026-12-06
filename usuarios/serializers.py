@@ -2,7 +2,7 @@ from bson import ObjectId
 from rest_framework import serializers
 from .permissions import puede_publicar
 from django.core.exceptions import ValidationError as DjangoValidationError
-from .validators import separar_rut, validar_rut_partes, normalizar_telefono_cl, validar_telefono_cl
+from .validators import separar_rut, validar_rut_partes, normalizar_telefono_cl, validar_telefono_cl, calcular_edad
 from .models import (
     Taxonomia,
     TaxonomiaRef,
@@ -112,6 +112,15 @@ class DatosPersonaSerializer(serializers.Serializer):
     fecha_nacimiento = serializers.DateField()
     habilidades = TaxonomiaRefSerializer(many=True, required=False, default=list, max_length=MAX_HABILIDADES_USUARIO)
 
+    def validate_fecha_nacimiento(self, value):
+        try:
+            edad = calcular_edad(value)
+            if edad is not None and edad < 18:
+                raise serializers.ValidationError("Usuario menor de edad, no puede registrarse.")
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages)
+        return value
+    
     def validate_habilidades(self, items):
         return resolver_habilidades_validas(items)
 
@@ -127,8 +136,12 @@ class RegistroUsuarioSerializer(serializers.Serializer):
     telefono = serializers.CharField(max_length=20, required=False, allow_blank=True, default="")
     datos_persona = DatosPersonaSerializer(required=False, allow_null=True)
     datos_entidad = DatosEntidadSerializer(required=False, allow_null=True)
+    acepta_privacidad = serializers.BooleanField(required=True, write_only=True)
 
     def validate(self, attrs):
+        if not attrs.get("acepta_privacidad"):
+            raise serializers.ValidationError({"acepta_privacidad": "Debes aceptar el aviso de privacidad para registrarte."})
+        
         tipo_cuenta = attrs.get("tipo_cuenta")
         if tipo_cuenta == Usuario.TipoCuenta.PERSONA and not attrs.get("datos_persona"):
             raise serializers.ValidationError({"datos_persona": "Requerido para cuentas de tipo persona."})

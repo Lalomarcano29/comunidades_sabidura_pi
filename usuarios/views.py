@@ -94,14 +94,26 @@ def respuestas_http(especificas=None):
 
 
 def guardar_usuario_o_responder(
-    usuario: Usuario, status_code: int = status.HTTP_200_OK, mensaje: str | None = None
+    usuario: Usuario, status_code: int = status.HTTP_200_OK, mensaje: str | None = None, es_registro: bool = False
 ) -> Response:
     try:
         usuario.save()
     except DjangoValidationError as exc:
+        # ROLLBACK: Falla por reglas de negocio (ej. menor de edad)
+        if es_registro:
+            try:
+                fb_auth.delete_user(usuario.firebase_uid, app=_firebase_app())
+            except Exception:
+                pass
         detalle = exc.message_dict if hasattr(exc, "message_dict") else {"detail": exc.messages}
         return Response(detalle, status=status.HTTP_400_BAD_REQUEST)
     except (IntegrityError, DuplicateKeyError):
+        # ROLLBACK: Falla por teléfono o RUT duplicado
+        if es_registro:
+            try:
+                fb_auth.delete_user(usuario.firebase_uid, app=_firebase_app())
+            except Exception:
+                pass
         return Response(
             {"detail": "El correo o el teléfono ya está asociado a otra cuenta."},
             status=status.HTTP_409_CONFLICT,
@@ -255,13 +267,13 @@ class RegistroUsuarioView(APIView):
 
     @extend_schema(
         summary="Registrar nuevo perfil",
-        description="Crea un perfil de Persona, Empresa o Institución asociado al token de Firebase.",
+        description="Crea un perfil asociado al token de Firebase. Realiza rollback si falla la validación en Django.",
         request=RegistroUsuarioSerializer,
         responses=respuestas_http({
             201: PerfilConsultaSerializer,
             400: OpenApiResponse(description="400 Bad Request: JSON mal formado o campos obligatorios faltantes."),
             409: OpenApiResponse(description="409 Conflict: Ya existe un perfil registrado para este usuario."),
-            422: OpenApiResponse(description="422 Unprocessable Content: Falla en validación de datos de persona/entidad o correo."),
+            422: OpenApiResponse(description="422 Unprocessable Content: Falla en validación de datos."),
         }),
     )
     def post(self, request):
@@ -273,12 +285,23 @@ class RegistroUsuarioView(APIView):
             return Response({"detail": "Ya existe un perfil registrado para este usuario."}, status=status.HTTP_409_CONFLICT)
 
         serializer = RegistroUsuarioSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+        if not serializer.is_valid():
+            # ROLLBACK: Falla serializador
+            try:
+                fb_auth.delete_user(identidad.firebase_uid, app=_firebase_app())
+            except Exception:
+                pass
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
         data = serializer.validated_data
 
-        correo = (getattr(identidad, "correo", "") or request.data.get("correo") or "").strip().lower()
+        correo = getattr(identidad, "correo", "").strip().lower()
         if not correo:
-            return Response({"correo": ["No se pudo obtener un correo válido desde el token."]}, status=status.HTTP_400_BAD_REQUEST)
+            try:
+                fb_auth.delete_user(identidad.firebase_uid, app=_firebase_app())
+            except Exception:
+                pass
+            return Response({"correo": ["No se pudo obtener un correo válido desde el token de autenticación."]}, status=status.HTTP_400_BAD_REQUEST)
 
         datos_persona, datos_entidad = construir_submodelos_registro(data)
         usuario = Usuario(
@@ -290,8 +313,11 @@ class RegistroUsuarioView(APIView):
             telefono=data.get("telefono", ""),
             datos_persona=datos_persona,
             datos_entidad=datos_entidad,
+            privacidad_aceptada_en=timezone.now(),
         )
-        return guardar_usuario_o_responder(usuario, status_code=status.HTTP_201_CREATED)
+        
+        # Guardamos pasando es_registro=True para activar el rollback interno si Django falla
+        return guardar_usuario_o_responder(usuario, status_code=status.HTTP_201_CREATED, es_registro=True)
 
 
 class CerrarSesionView(APIView):
