@@ -7,6 +7,7 @@ function urlApi(ruta) {
 
   return `${apiUrl}${ruta}`;
 }
+
 function textoDelError(datos) {
   if (typeof datos === "string") return datos.trim();
   if (!datos || typeof datos !== "object") return "";
@@ -18,8 +19,52 @@ async function leerErrorDjango(respuesta) {
   const datos = await respuesta.json().catch(() => null);
   const mensaje = textoDelError(datos?.detail) || textoDelError(datos);
 
-  return new Error(mensaje || `Django respondió con HTTP ${respuesta.status}.`);
+  const error = new Error(
+    mensaje || `Django respondió con HTTP ${respuesta.status}.`,
+  );
+  error.status = respuesta.status;
+  error.datos = datos;
+  return error;
 }
+
+async function resolverBearer(credencial) {
+  if (typeof credencial === "string" && credencial.trim()) {
+    return credencial.trim();
+  }
+  if (credencial && typeof credencial.getIdToken === "function") {
+    return await credencial.getIdToken();
+  }
+  throw new Error("Sesión no válida o expirada.");
+}
+
+export async function iniciarSesionBackend(correo, password) {
+  const respuesta = await fetch(urlApi("/api/usuarios/login/"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ correo, password }),
+  });
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+
+export async function solicitarRecuperacionClave(correo) {
+  const respuesta = await fetch(urlApi("/api/auth/recuperar-clave/"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ correo }),
+  });
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+
 export async function obtenerCatalogoHabilidades() {
   const respuesta = await fetch(urlApi("/api/taxonomias/?tipo=habilidad"));
 
@@ -29,8 +74,9 @@ export async function obtenerCatalogoHabilidades() {
 
   return respuesta.json();
 }
-export async function obtenerMiPerfil(usuarioFirebase) {
-  const token = await usuarioFirebase.getIdToken();
+
+export async function obtenerMiPerfil(credencial) {
+  const token = await resolverBearer(credencial);
 
   const respuesta = await fetch(urlApi("/api/perfil/"), {
     headers: {
@@ -39,13 +85,14 @@ export async function obtenerMiPerfil(usuarioFirebase) {
   });
 
   if (!respuesta.ok) {
-    throw new Error(`Django respondió con el estado ${respuesta.status}.`);
+    throw await leerErrorDjango(respuesta);
   }
 
   return respuesta.json();
 }
-export async function registrarPerfil(usuarioFirebase, datosPerfil) {
-  const token = await usuarioFirebase.getIdToken();
+
+export async function registrarPerfil(credencial, datosPerfil) {
+  const token = await resolverBearer(credencial);
 
   const respuesta = await fetch(urlApi("/api/auth/registro/"), {
     method: "POST",
@@ -57,22 +104,14 @@ export async function registrarPerfil(usuarioFirebase, datosPerfil) {
   });
 
   if (!respuesta.ok) {
-    const datosError = await respuesta.json().catch(() => null);
-    const error = new Error(
-      typeof datosError?.detail === "string"
-        ? datosError.detail
-        : `Django respondió con HTTP ${respuesta.status}.`,
-    );
-
-    error.status = respuesta.status;
-    error.datos = datosError;
-    throw error;
+    throw await leerErrorDjango(respuesta);
   }
 
   return respuesta.json();
 }
-export async function actualizarMiPerfil(usuarioFirebase, cambios) {
-  const token = await usuarioFirebase.getIdToken();
+
+export async function actualizarMiPerfil(credencial, cambios) {
+  const token = await resolverBearer(credencial);
 
   const respuesta = await fetch(urlApi("/api/perfil/"), {
     method: "PATCH",
@@ -89,8 +128,9 @@ export async function actualizarMiPerfil(usuarioFirebase, cambios) {
 
   return respuesta.json();
 }
-export async function actualizarFotoPerfil(usuarioFirebase, archivo) {
-  const token = await usuarioFirebase.getIdToken();
+
+export async function actualizarFotoPerfil(credencial, archivo) {
+  const token = await resolverBearer(credencial);
   const datos = new FormData();
   datos.append("foto", archivo);
 
@@ -107,11 +147,8 @@ export async function actualizarFotoPerfil(usuarioFirebase, archivo) {
   return respuesta.json();
 }
 
-export async function actualizarHabilidadesPerfil(
-  usuarioFirebase,
-  habilidades,
-) {
-  const token = await usuarioFirebase.getIdToken();
+export async function actualizarHabilidadesPerfil(credencial, habilidades) {
+  const token = await resolverBearer(credencial);
   const respuesta = await fetch(urlApi("/api/perfil/habilidades/"), {
     method: "PUT",
     headers: {
@@ -128,8 +165,8 @@ export async function actualizarHabilidadesPerfil(
   return respuesta.json();
 }
 
-export async function enviarDocumentosOrganizacion(usuarioFirebase, datos) {
-  const token = await usuarioFirebase.getIdToken();
+export async function enviarDocumentosOrganizacion(credencial, datos) {
+  const token = await resolverBearer(credencial);
   const respuesta = await fetch(urlApi("/api/perfil/documentos/"), {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
@@ -151,4 +188,184 @@ export async function enviarDocumentosOrganizacion(usuarioFirebase, datos) {
   }
 
   return resultado;
+}
+
+export async function obtenerCatalogoCategorias() {
+  const respuesta = await fetch(urlApi("/api/taxonomias/?tipo=categoria"));
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+
+export async function listarActividades(credencial, { comuna = "" } = {}) {
+  const token = await resolverBearer(credencial);
+  const params = new URLSearchParams();
+  if (comuna && comuna.trim()) {
+    params.set("comuna", comuna.trim());
+  }
+
+  const query = params.toString();
+  const ruta = query ? `/api/actividades/?${query}` : "/api/actividades/";
+
+  const respuesta = await fetch(urlApi(ruta), {
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+
+export async function buscarActividadesCercanas(credencial, payload) {
+  const token = await resolverBearer(credencial);
+
+  const respuesta = await fetch(urlApi("/api/actividades/cercanas/"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+
+export async function inscribirActividad(credencial, actividadId) {
+  const token = await resolverBearer(credencial);
+  const respuesta = await fetch(
+    urlApi(`/api/actividades/${encodeURIComponent(actividadId)}/inscribir/`),
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    },
+  );
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+
+export async function cancelarInscripcionActividad(credencial, actividadId) {
+  const token = await resolverBearer(credencial);
+  const respuesta = await fetch(
+    urlApi(`/api/actividades/${encodeURIComponent(actividadId)}/inscribir/`),
+    {
+      method: "DELETE",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    },
+  );
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+
+export async function obtenerTaxonomiasAgrupadas() {
+  const respuesta = await fetch(urlApi("/api/taxonomias/"));
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+
+export async function crearActividad(credencial, payloadActividad) {
+  const token = await resolverBearer(credencial);
+  const respuesta = await fetch(urlApi("/api/actividades/"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payloadActividad),
+  });
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+
+export async function subirPortadaActividad(credencial, actividadId, archivo) {
+  const token = await resolverBearer(credencial);
+  const datos = new FormData();
+  datos.append("foto", archivo);
+
+  const respuesta = await fetch(
+    urlApi(`/api/actividades/${encodeURIComponent(actividadId)}/portada/`),
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      body: datos,
+    },
+  );
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+
+export async function obtenerDetalleActividad(credencial, actividadId) {
+  const token = await resolverBearer(credencial);
+  const respuesta = await fetch(
+    urlApi(`/api/actividades/${encodeURIComponent(actividadId)}/`),
+    {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    },
+  );
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+
+export async function actualizarActividad(credencial, actividadId, cambios) {
+  const token = await resolverBearer(credencial);
+  const respuesta = await fetch(
+    urlApi(`/api/actividades/${encodeURIComponent(actividadId)}/`),
+    {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(cambios),
+    },
+  );
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
 }

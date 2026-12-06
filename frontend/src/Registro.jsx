@@ -4,7 +4,7 @@ import { auth } from "./firebase.js";
 import { registrarPerfil } from "./api.js";
 import marcaPersonas from "./assets/marca-personas.svg";
 import marcaCentro from "./assets/marca-centro.svg";
-export default function Registro({ onVolver }) {
+export default function Registro({onVolver, tokenInicial = null, correoInicial = ""}) {
   const [erroresRegistro, setErroresRegistro] = useState({});
   const [mensaje, setMensaje] = useState("");
   const [enviando, setEnviando] = useState(false);
@@ -134,20 +134,25 @@ export default function Registro({ onVolver }) {
     setMensaje("Creando tu cuenta…");
 
     let usuario = usuarioPendiente;
+    let credencialRegistro = tokenInicial;
 
     try {
-      if (!usuario) {
-        const resultado = await createUserWithEmailAndPassword(
-          auth,
-          correo,
-          datos.get("contrasena"),
-        );
-        usuario = resultado.user;
-        setUsuarioPendiente(usuario);
+      if (!credencialRegistro) {
+        if (!usuario) {
+          const resultado = await createUserWithEmailAndPassword(
+            auth,
+            correo,
+            datos.get("contrasena"),
+          );
+          usuario = resultado.user;
+          setUsuarioPendiente(usuario);
+        }
+        credencialRegistro = usuario;
       }
 
-      await registrarPerfil(usuario, {
+      await registrarPerfil(credencialRegistro, {
         ...datosPerfil,
+        correo,
         telefono: datos.get("telefono").trim(),
         acepta_privacidad: true,
       });
@@ -365,6 +370,7 @@ export default function Registro({ onVolver }) {
               name="correo"
               type="email"
               autoComplete="email"
+              defaultValue={correoInicial}
               required
               {...atributosError("correo")}
             />
