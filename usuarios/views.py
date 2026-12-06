@@ -73,7 +73,7 @@ from .services import (
     subir_documento,
     subir_imagen,
 )
-from .validators import limpiar_espacios
+from .validators import limpiar_espacios, normalizar_comuna
 
 logger = logging.getLogger(__name__)
 
@@ -609,14 +609,16 @@ class ActividadListCreateView(APIView):
         }),
     )
     def get(self, request):
-        actividades = Actividad.objects.filter(
-            estado=Actividad.Estado.PUBLICADA,
-            horario__inicio__gt=timezone.now(),
-        ).order_by("horario__inicio")
+        filtros = {
+            "estado": Actividad.Estado.PUBLICADA,
+            "horario__inicio__gt": timezone.now()
+        }
 
-        comuna = limpiar_espacios(request.query_params.get("comuna", ""))
+        comuna = normalizar_comuna(request.query_params.get("comuna", ""))
         if comuna:
-            actividades = [a for a in actividades if _misma_comuna(a, comuna)]
+            filtros["ubicacion__comuna"] = comuna
+
+        actividades = Actividad.objects.filter(**filtros).order_by("horario__inicio")
 
         serializer = ActividadSerializer(actividades, many=True, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -1060,24 +1062,29 @@ class ActividadesCercanasView(APIView):
             400: OpenApiResponse(description="400 Bad Request: coordenadas o radio inválidos."),
         }),
     )
+    
     def post(self, request):
         serializer = ProximidadSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         datos = serializer.validated_data
         lat, lng, radio = datos["latitud"], datos["longitud"], datos["radio_km"]
-        comuna = limpiar_espacios(datos.get("comuna", ""))
+        
+        filtros = {
+            "estado": Actividad.Estado.PUBLICADA,
+            "horario__inicio__gt": timezone.now(),
+        }
+        
+        comuna = normalizar_comuna(datos.get("comuna", ""))
+        if comuna:
+            filtros["ubicacion__comuna"] = comuna # Coincidencia exacta para el índice
 
-        candidatas = Actividad.objects.filter(
-            estado=Actividad.Estado.PUBLICADA,
-            horario__inicio__gt=timezone.now(),
-        )
+        candidatas = Actividad.objects.filter(**filtros)
         encontradas = []
         for actividad in candidatas:
             ubic = actividad.ubicacion
             if not ubic or not ubic.geo_exacta or not ubic.geo_exacta.coordinates:
                 continue
-            if comuna and not _misma_comuna(actividad, comuna):
-                continue
+            
             a_lng, a_lat = ubic.geo_exacta.coordinates
             km = distancia_aproximada_km(lat, lng, a_lat, a_lng)
             if km <= radio:

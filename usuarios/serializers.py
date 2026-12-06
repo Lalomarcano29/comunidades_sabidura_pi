@@ -2,7 +2,7 @@ from bson import ObjectId
 from rest_framework import serializers
 from .permissions import puede_publicar
 from django.core.exceptions import ValidationError as DjangoValidationError
-from .validators import separar_rut, validar_rut_partes, normalizar_telefono_cl, validar_telefono_cl, calcular_edad
+from .validators import separar_rut, validar_rut_partes, normalizar_telefono_cl, validar_telefono_cl, calcular_edad, normalizar_comuna
 from .models import (
     Taxonomia,
     TaxonomiaRef,
@@ -156,6 +156,7 @@ class PerfilConsultaSerializer(serializers.ModelSerializer):
     datos_entidad = DatosEntidadSerializer(read_only=True)
     habilidades_destacadas = serializers.SerializerMethodField()
     puede_publicar_actividades = serializers.SerializerMethodField()
+    estado_verificacion = serializers.SerializerMethodField()
 
     class Meta:
         model = Usuario
@@ -173,6 +174,7 @@ class PerfilConsultaSerializer(serializers.ModelSerializer):
             "habilidades_destacadas",
             "puede_publicar_actividades",
             "fecha_registro",
+            "estado_verificacion",
         ]
         read_only_fields = fields
 
@@ -189,6 +191,14 @@ class PerfilConsultaSerializer(serializers.ModelSerializer):
 
     def get_puede_publicar_actividades(self, obj) -> bool:
         return puede_publicar(obj)
+
+    def get_estado_verificacion(self, obj):
+        if not obj.verificacion_publicador:
+            return None
+        return {
+            "estado": obj.verificacion_publicador.estado,
+            "observacion": obj.verificacion_publicador.revision_admin.observacion if obj.verificacion_publicador.revision_admin else ""
+        }
 
 class PerfilUpdateSerializer(serializers.Serializer):
     nombre_mostrar = serializers.CharField(max_length=100, required=False)
@@ -213,6 +223,15 @@ class PerfilUpdateSerializer(serializers.Serializer):
         except DjangoValidationError as exc:
             raise serializers.ValidationError(exc.messages) from exc
         return normalizado
+
+    def validate_fecha_nacimiento(self, value):
+        try:
+            edad = calcular_edad(value)
+            if edad is not None and edad < 18:
+                raise serializers.ValidationError("Debes ser mayor de 18 años.")
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages)
+        return value
 
 class HabilidadesUpdateSerializer(serializers.Serializer):
     habilidades = TaxonomiaRefSerializer(many=True, max_length=MAX_HABILIDADES_USUARIO,)
@@ -285,6 +304,9 @@ class UbicacionSerializer(serializers.Serializer):
     direccion_privada = serializers.CharField(max_length=255)
     geo_exacta = PuntoGeoJSONSerializer()
 
+    def validate_comuna(self, value):
+        return normalizar_comuna(value)
+
 class CreadorSerializer(serializers.Serializer):
     usuario_id = serializers.CharField(read_only=True)
     nombre_mostrar = serializers.CharField(read_only=True)
@@ -320,6 +342,18 @@ class ActividadSerializer(serializers.Serializer):
                 raise serializers.ValidationError({"ubicacion": "Coordenadas geográficas fuera de rango."})
                 
         return attrs
+
+    def to_representation(self, instance):
+        ret = super().to_representation(instance)
+        request = self.context.get("request")
+        
+        # Ocultar ubicación exacta si estamos listando el catálogo general
+        if request and getattr(request.resolver_match, "url_name", "") == "actividades-list-create":
+            if ret.get("ubicacion"):
+                ret["ubicacion"].pop("geo_exacta", None)
+                ret["ubicacion"].pop("direccion_privada", None) # También ocultamos la calle/número por seguridad
+        
+        return ret
 
 
 class ProximidadSerializer(serializers.Serializer):

@@ -22,6 +22,7 @@ from usuarios.models import (
     Inscripcion,
     TaxonomiaRef,
     Usuario,
+    Taxonomia,
 )
 from usuarios.services import (
     InscripcionNoEncontrada,
@@ -518,3 +519,107 @@ class RegistroUsuarioTestCase(TransactionTestCase):
         mock_delete_user.assert_called_once_with(
             "uid_nuevo_tel_duplicado", app=mock_firebase_app.return_value
         )
+
+
+class CatalogoFiltrosTestCase(TransactionTestCase):
+    """Pruebas para el catálogo de actividades, filtros por comuna y privacidad (HU-007, HU-018)."""
+
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Actividad.objects.all().delete()
+        Usuario.objects.all().delete()
+        Taxonomia.objects.all().delete()
+
+        self.client = APIClient()
+
+        # 1. Crear taxonomías requeridas para publicar
+        self.cat = Taxonomia.objects.create(tipo=Taxonomia.Tipo.CATEGORIA, nombre="Taller", activa=True)
+        self.esf = Taxonomia.objects.create(tipo=Taxonomia.Tipo.NIVEL_ESFUERZO, nombre="Bajo", activa=True)
+
+        # 2. Crear un usuario público verificado para crear la actividad
+        from usuarios.models import VerificacionPublicador, DocumentosVerificacion
+        self.publicador = Usuario.objects.create(
+            firebase_uid="uid_pub_1",
+            correo="pub@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            rol=Usuario.Rol.PUBLICADOR,
+            nombre_mostrar="Publicador Test",
+            datos_persona=DatosPersona(
+                nombres="Juan", apellidos="Pérez", fecha_nacimiento=date(1990, 1, 1)
+            ),
+            verificacion_publicador=VerificacionPublicador(
+                estado=VerificacionPublicador.Estado.APROBADA,
+                rut="12345678-5",
+                documentos=DocumentosVerificacion()
+            )
+        )
+
+    def test_catalogo_filtro_comuna_y_privacidad_coordenadas(self):
+        """
+        Verifica que la comuna se guarde normalizada, el filtro responda a mayúsculas/minúsculas,
+        y que el catálogo oculte la dirección exacta (HU-018).
+        """
+        self.client.force_authenticate(user=self.publicador)
+
+        comuna_entrada_sucia = "   pUeNtE aLTo   "
+        print("\n--- INICIO PRUEBA DE COMUNAS ---")
+        print(f"1. Ingresando actividad con comuna cruda: '{comuna_entrada_sucia}'")
+
+        # 1. Crear actividad con comuna sucia
+        inicio = timezone.now() + timedelta(days=2)
+        fin = inicio + timedelta(hours=2)
+        payload = {
+            "titulo": "Taller de Prueba",
+            "descripcion": "Probando filtros de catálogo",
+            "modalidad": "presencial",
+            "clasificacion": {
+                "categoria": {"taxonomia_id": str(self.cat.pk)},
+                "nivel_esfuerzo": {"taxonomia_id": str(self.esf.pk)}
+            },
+            "horario": {
+                "inicio": inicio.isoformat(),
+                "fin": fin.isoformat()
+            },
+            "cupos": {"total": 10},
+            "ubicacion": {
+                "comuna": comuna_entrada_sucia,
+                "direccion_privada": "Calle Falsa 123",
+                "geo_exacta": {"coordinates": [-70.57, -33.61]}
+            }
+        }
+
+        url_catalogo = reverse("actividades-list-create")
+        resp_crear = self.client.post(url_catalogo, payload, format="json")
+        self.assertEqual(resp_crear.status_code, status.HTTP_201_CREATED)
+        
+        comuna_guardada = resp_crear.data["ubicacion"]["comuna"]
+        print(f"-> ¡Éxito! Guardado en base de datos como: '{comuna_guardada}'")
+        self.assertEqual(comuna_guardada, "puente alto")
+
+        # 2. Filtrar catálogo con otra variación de la misma comuna (mayúsculas)
+        comuna_busqueda_cruda = "PUENTE ALTO "
+        print(f"\n2. Buscando en catálogo con query param: ?comuna='{comuna_busqueda_cruda}'")
+        resp_filtro = self.client.get(url_catalogo, {"comuna": comuna_busqueda_cruda})
+        
+        self.assertEqual(resp_filtro.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(resp_filtro.data), 1)
+        print(f"-> ¡Match exacto en MongoDB! Actividades encontradas: {len(resp_filtro.data)}")
+
+        actividad_devuelta = resp_filtro.data[0]
+        self.assertEqual(actividad_devuelta["titulo"], "Taller de Prueba")
+
+        # 3. Verificar privacidad (HU-018): ocultar geo_exacta y direccion_privada en el catálogo
+        ubicacion_devuelta = actividad_devuelta["ubicacion"]
+        self.assertIn("comuna", ubicacion_devuelta)
+        self.assertNotIn("geo_exacta", ubicacion_devuelta, "Las coordenadas se filtraron al público.")
+        self.assertNotIn("direccion_privada", ubicacion_devuelta, "La dirección privada se filtró al público.")
+        print(f"\n3. Privacidad verificada: Al catálogo público solo llegó '{ubicacion_devuelta['comuna']}', sin coordenadas ni dirección.")
+
+        # 4. Probar descarte con una comuna diferente
+        comuna_descarte = "SANTIAGO"
+        print(f"\n4. Buscando comuna de descarte: ?comuna='{comuna_descarte}'")
+        resp_vacio = self.client.get(url_catalogo, {"comuna": comuna_descarte})
+        self.assertEqual(resp_vacio.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(resp_vacio.data), 0, "No debe traer actividades de otras comunas.")
+        print(f"-> Actividades devueltas: {len(resp_vacio.data)} (Descarte correcto)")
+        print("--- FIN PRUEBA DE COMUNAS ---\n")
