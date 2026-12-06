@@ -9,14 +9,14 @@ import cloudinary.utils
 import firebase_admin
 import requests
 from django.conf import settings
-from django.db import connections, router, transaction
+from django.db import connections, router, transaction, IntegrityError
 from django.utils import timezone
 from firebase_admin import auth as fb_auth
 from firebase_admin import credentials as fb_credentials
 from firebase_admin import firestore as fb_firestore
 from firebase_admin.exceptions import FirebaseError
 from pymongo import MongoClient
-from pymongo.errors import PyMongoError
+from pymongo.errors import PyMongoError, DuplicateKeyError
 from bson.objectid import ObjectId
 from .models import (
     Actividad,
