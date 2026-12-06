@@ -5,6 +5,10 @@ from unittest.mock import patch
 
 from django.test import TransactionTestCase
 from django.utils import timezone
+from django.urls import reverse
+
+from rest_framework.test import APIClient
+from rest_framework import status
 
 from usuarios.models import (
     Actividad,
@@ -17,6 +21,7 @@ from usuarios.models import (
     Inscripcion,
     TaxonomiaRef,
     Usuario,
+    DatosEntidad,
 )
 from usuarios.services import (
     ActividadNoDisponible,
@@ -231,3 +236,46 @@ class CuposConcurrencyTestCase(TransactionTestCase):
 
         self.actividad.refresh_from_db()
         self.assertEqual(self.actividad.cupos.disponible, 5)
+
+
+class PermisosInscripcionTestCase(TransactionTestCase):
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Inscripcion.objects.all().delete()
+        Actividad.objects.all().delete()
+        Usuario.objects.all().delete()
+
+        self.organizador = Usuario.objects.create(
+            firebase_uid="uid_org_1", correo="org@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA, nombre_mostrar="Organizador",
+            datos_persona=DatosPersona(nombres="A", apellidos="B", fecha_nacimiento=date(1990, 1, 1))
+        )
+        self.actividad = Actividad.objects.create(
+            titulo="Taller", descripcion="Desc", modalidad=Actividad.Modalidad.ONLINE,
+            estado=Actividad.Estado.PUBLICADA,
+            clasificacion=Clasificacion(
+                categoria=TaxonomiaRef(taxonomia_id="000000000000000000000001", nombre="Edu"),
+                nivel_esfuerzo=TaxonomiaRef(taxonomia_id="000000000000000000000002", nombre="Bajo")
+            ),
+            horario=Horario(inicio=timezone.now() + timedelta(days=1), fin=timezone.now() + timedelta(days=1, hours=2)),
+            cupos=Cupos(total=5, disponible=5),
+            creador=Creador(usuario_id=self.organizador.pk, nombre_mostrar="O", tipo_cuenta="persona")
+        )
+
+        self.client = APIClient()
+
+    def test_organizacion_recibe_403_al_inscribirse(self):
+        empresa = Usuario.objects.create(
+            firebase_uid="uid_empresa_1",
+            correo="empresa@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.EMPRESA,
+            nombre_mostrar="Mi Empresa SpA",
+            datos_entidad=DatosEntidad(rut="76000000-K", razon_social="Mi Empresa SpA", fecha_creacion=date(2020, 1, 1))
+        )
+        
+        self.client.force_authenticate(user=empresa)
+        url = reverse("actividades-inscribir", kwargs={"actividad_id": str(self.actividad.pk)})
+        
+        response = self.client.post(url)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.data["detail"], "Las organizaciones no pueden inscribirse en actividades.")

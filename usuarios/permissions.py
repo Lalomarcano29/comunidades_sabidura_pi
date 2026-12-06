@@ -34,3 +34,12 @@ class PuedePublicarActividad(BasePermission):
 
     def has_permission(self, request, view):
         return puede_publicar(request.user)
+
+
+class EsPersonaFisica(BasePermission):
+    message = "Las organizaciones no pueden inscribirse en actividades."
+
+    def has_permission(self, request, view):
+        if not request.user or not getattr(request.user, "is_authenticated", False):
+            return False
+        return request.user.tipo_cuenta == Usuario.TipoCuenta.PERSONA

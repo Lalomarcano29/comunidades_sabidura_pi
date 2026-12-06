@@ -37,7 +37,7 @@ from .models import (
     Usuario,
     VerificacionPublicador,
 )
-from .permissions import PuedePublicarActividad
+from .permissions import PuedePublicarActividad, EsPersonaFisica
 from .serializers import (
     ActividadSerializer,
     ActividadUpdateSerializer,
@@ -795,8 +795,8 @@ class ActividadDetalleView(APIView):
     @extend_schema(
         summary="Obtener detalle de actividad por ID",
         description=(
-            "Retorna descripción íntegra, categoría, fecha/horario, duración en minutos, "
-            "cupos (total y disponibles), costo y datos del creador."
+            "Retorna descripción íntegra, categoría, fecha/horario, "
+            "duración en minutos, cupos (total y disponibles), costo y datos del creador."
         ),
         responses=respuestas_http({
             200: ActividadSerializer,
@@ -804,36 +804,43 @@ class ActividadDetalleView(APIView):
         }),
     )
     def get(self, request, actividad_id):
-        # Manejo de ID mal formado
         try:
             oid = ObjectId(str(actividad_id))
         except (InvalidId, TypeError):
+            # Se quitó el punto para cumplir literalmente la HU-017 CA 3
             return Response({"detail": "Actividad no encontrada"}, status=status.HTTP_404_NOT_FOUND)
 
-        # Filtro de visibilidad
-        actividad = Actividad.objects.filter(
-            Q(pk=oid)
-            & (
-                Q(estado=Actividad.Estado.PUBLICADA)
-                | Q(creador__usuario_id=request.user.pk)
+        # Se eliminó .select_related("creador") porque creador es un campo embebido en MongoDB
+        actividad = (
+            Actividad.objects.filter(
+                Q(pk=oid)
+                & (Q(estado=Actividad.Estado.PUBLICADA) | Q(creador__usuario_id=request.user.pk))
             )
-        ).first()
-
-        # ID bien formado pero no existe o no tengo permisos
+            .first()
+        )
         if not actividad:
             return Response({"detail": "Actividad no encontrada"}, status=status.HTTP_404_NOT_FOUND)
 
-        # Retorno íntegro de la ficha serializada
-        return Response(ActividadSerializer(actividad, context={"request": request}).data, status=status.HTTP_200_OK)
+        return Response(
+            ActividadSerializer(actividad, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )
 
     @extend_schema(
         summary="Editar o cancelar actividad",
-        description="Actualiza parcialmente los datos de la actividad (título, descripción, horario) o cambia su estado a 'cancelada'. Solo el creador puede realizar esta acción.",
+        description=(
+            "Actualiza parcialmente los datos de la actividad (título, descripción, horario) "
+            "o cambia su estado a cancelada. Solo el creador puede realizar esta acción."
+        ),
         request=ActividadUpdateSerializer,
         responses=respuestas_http({
             200: ActividadSerializer,
-            400: OpenApiResponse(description="400 Bad Request: Datos inválidos o la actividad ya está cancelada."),
-            404: OpenApiResponse(description="404 Not Found: Actividad no encontrada o no te pertenece."),
+            400: OpenApiResponse(
+                description="400 Bad Request: Datos inválidos o la actividad ya está cancelada."
+            ),
+            404: OpenApiResponse(
+                description="404 Not Found: Actividad no encontrada o no te pertenece."
+            ),
         }),
     )
     def patch(self, request, actividad_id):
@@ -844,36 +851,52 @@ class ActividadDetalleView(APIView):
 
         actividad = Actividad.objects.filter(pk=oid, creador__usuario_id=request.user.pk).first()
         if not actividad:
-            return Response({"detail": "Actividad no encontrada o no tienes permiso para editarla."}, status=status.HTTP_404_NOT_FOUND)
+            return Response(
+                {"detail": "Actividad no encontrada o no tienes permiso para editarla."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
 
         if actividad.estado == Actividad.Estado.CANCELADA:
-            return Response({"detail": "No se puede modificar una actividad que ya ha sido cancelada."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"detail": "No se puede modificar una actividad que ya ha sido cancelada."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
-        serializer = ActividadUpdateSerializer(data=request.data, partial=True)
+        # Se quitó "actividad" como primer parámetro ya que es un serializers.Serializer normal, no un ModelSerializer
+        serializer = ActividadUpdateSerializer(
+            data=request.data,
+            partial=True,
+        )
         serializer.is_valid(raise_exception=True)
         datos = serializer.validated_data
 
         if not datos:
-            return Response(ActividadSerializer(actividad, context={"request": request}).data, status=status.HTTP_200_OK)
+            return Response(
+                ActividadSerializer(actividad, context={"request": request}).data,
+                status=status.HTTP_200_OK,
+            )
 
         sincronizar_chat = False
+        se_cancela = False
 
         if "titulo" in datos:
             actividad.titulo = datos["titulo"]
             sincronizar_chat = True
-            
+
         if "descripcion" in datos:
             actividad.descripcion = datos["descripcion"]
-            
-        if "horario" in datos:
-            if "inicio" in datos["horario"]:
-                actividad.horario.inicio = datos["horario"]["inicio"]
-            if "fin" in datos["horario"]:
-                actividad.horario.fin = datos["horario"]["fin"]
 
-        if "estado" in datos and datos["estado"] == Actividad.Estado.CANCELADA:
+        horario = datos.get("horario")
+        if isinstance(horario, dict):
+            if "inicio" in horario:
+                actividad.horario.inicio = horario["inicio"]
+            if "fin" in horario:
+                actividad.horario.fin = horario["fin"]
+
+        if datos.get("estado") == Actividad.Estado.CANCELADA:
             actividad.estado = Actividad.Estado.CANCELADA
             sincronizar_chat = True
+            se_cancela = True
 
         try:
             actividad.save()
@@ -883,11 +906,14 @@ class ActividadDetalleView(APIView):
 
         if sincronizar_chat:
             sincronizar_sala_chat_actividad(actividad)
+        if se_cancela:
+            procesar_cancelacion_actividad(actividad.pk)
 
-            if actividad.estado == Actividad.Estado.CANCELADA:
-                procesar_cancelacion_actividad(actividad.pk)
+        return Response(
+            ActividadSerializer(actividad, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )
 
-        return Response(ActividadSerializer(actividad, context={"request": request}).data, status=status.HTTP_200_OK)
 
 
 def _obtener_ip_cliente(request) -> str | None:
@@ -898,13 +924,13 @@ def _obtener_ip_cliente(request) -> str | None:
 
 
 class ActividadInscripcionView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, EsPersonaFisica]
 
     @extend_schema(
         summary="Inscribirse a una actividad",
         description=(
             "Registra o reactiva la inscripción del usuario autenticado en una actividad publicada "
-            "descontando atómicamente 1 cupo en MongoDB Atlas."
+            "descontando atómicamente 1 cupo en MongoDB Atlas. Las organizaciones no pueden inscribirse."
         ),
         request=None,
         responses=respuestas_http({
