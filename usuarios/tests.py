@@ -4,11 +4,10 @@ from datetime import date, timedelta
 from unittest.mock import patch
 
 from django.test import TransactionTestCase
-from django.utils import timezone
 from django.urls import reverse
-
-from rest_framework.test import APIClient
+from django.utils import timezone
 from rest_framework import status
+from rest_framework.test import APIClient
 
 from usuarios.authentication import IdentidadFirebase
 from usuarios.models import (
@@ -17,20 +16,19 @@ from usuarios.models import (
     Costo,
     Creador,
     Cupos,
+    DatosEntidad,
     DatosPersona,
     Horario,
     Inscripcion,
     TaxonomiaRef,
     Usuario,
-    DatosEntidad,
 )
 from usuarios.services import (
-    ActividadNoDisponible,
     InscripcionNoEncontrada,
     SinCupos,
-    YaInscrito,
     _obtener_db_nativa,
     cancelar_inscripcion,
+    crear_indices_nativos,
     inscribir,
 )
 
@@ -240,6 +238,8 @@ class CuposConcurrencyTestCase(TransactionTestCase):
 
 
 class PermisosInscripcionTestCase(TransactionTestCase):
+    """Pruebas de permisos para inscripción en actividades (HU-021)."""
+
     def setUp(self):
         _obtener_db_nativa.cache_clear()
         Inscripcion.objects.all().delete()
@@ -247,42 +247,71 @@ class PermisosInscripcionTestCase(TransactionTestCase):
         Usuario.objects.all().delete()
 
         self.organizador = Usuario.objects.create(
-            firebase_uid="uid_org_1", correo="org@ejemplo.com",
-            tipo_cuenta=Usuario.TipoCuenta.PERSONA, nombre_mostrar="Organizador",
-            datos_persona=DatosPersona(nombres="A", apellidos="B", fecha_nacimiento=date(1990, 1, 1))
+            firebase_uid="uid_org_1",
+            correo="org@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            nombre_mostrar="Organizador",
+            datos_persona=DatosPersona(
+                nombres="A", apellidos="B", fecha_nacimiento=date(1990, 1, 1)
+            ),
         )
         self.actividad = Actividad.objects.create(
-            titulo="Taller", descripcion="Desc", modalidad=Actividad.Modalidad.ONLINE,
+            titulo="Taller",
+            descripcion="Desc",
+            modalidad=Actividad.Modalidad.ONLINE,
             estado=Actividad.Estado.PUBLICADA,
             clasificacion=Clasificacion(
-                categoria=TaxonomiaRef(taxonomia_id="000000000000000000000001", nombre="Edu"),
-                nivel_esfuerzo=TaxonomiaRef(taxonomia_id="000000000000000000000002", nombre="Bajo")
+                categoria=TaxonomiaRef(
+                    taxonomia_id="000000000000000000000001", nombre="Edu"
+                ),
+                nivel_esfuerzo=TaxonomiaRef(
+                    taxonomia_id="000000000000000000000002", nombre="Bajo"
+                ),
             ),
-            horario=Horario(inicio=timezone.now() + timedelta(days=1), fin=timezone.now() + timedelta(days=1, hours=2)),
+            horario=Horario(
+                inicio=timezone.now() + timedelta(days=1),
+                fin=timezone.now() + timedelta(days=1, hours=2),
+            ),
             cupos=Cupos(total=5, disponible=5),
-            creador=Creador(usuario_id=self.organizador.pk, nombre_mostrar="O", tipo_cuenta="persona")
+            creador=Creador(
+                usuario_id=self.organizador.pk,
+                nombre_mostrar="O",
+                tipo_cuenta="persona",
+            ),
         )
 
         self.client = APIClient()
 
     def test_organizacion_recibe_403_al_inscribirse(self):
+        """Una cuenta de organización no puede inscribirse en actividades."""
         empresa = Usuario.objects.create(
             firebase_uid="uid_empresa_1",
             correo="empresa@ejemplo.com",
             tipo_cuenta=Usuario.TipoCuenta.EMPRESA,
             nombre_mostrar="Mi Empresa SpA",
-            datos_entidad=DatosEntidad(rut="76000000-K", razon_social="Mi Empresa SpA", fecha_creacion=date(2020, 1, 1))
+            datos_entidad=DatosEntidad(
+                rut="76000000-K",
+                razon_social="Mi Empresa SpA",
+                fecha_creacion=date(2020, 1, 1),
+            ),
         )
-        
+
         self.client.force_authenticate(user=empresa)
-        url = reverse("actividades-inscribir", kwargs={"actividad_id": str(self.actividad.pk)})
-        
+        url = reverse(
+            "actividades-inscribir", kwargs={"actividad_id": str(self.actividad.pk)}
+        )
+
         response = self.client.post(url)
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-        self.assertEqual(response.data["detail"], "Las organizaciones no pueden inscribirse en actividades.")
+        self.assertEqual(
+            response.data["detail"],
+            "Las organizaciones no pueden inscribirse en actividades.",
+        )
 
 
 class RegistroUsuarioTestCase(TransactionTestCase):
+    """Pruebas de registro de usuarios, rollback en Firebase y reglas de seguridad (HU-001 / HU-039)."""
+
     def setUp(self):
         _obtener_db_nativa.cache_clear()
         Usuario.objects.all().delete()
@@ -290,44 +319,202 @@ class RegistroUsuarioTestCase(TransactionTestCase):
 
     @patch("usuarios.views.fb_auth.delete_user")
     @patch("usuarios.views._firebase_app")
-    def test_registro_menor_de_edad_falla_y_hace_rollback(self, mock_firebase_app, mock_delete_user):
-        # 1. Simular la identidad temporal que Firebase Auth pasa a Django antes del registro
+    def test_registro_menor_de_edad_falla_y_hace_rollback(
+        self, mock_firebase_app, mock_delete_user
+    ):
+        """Menor de 18 años recibe 400, mensaje exacto, no se guarda y borra cuenta en Firebase."""
         identidad = IdentidadFirebase(
             firebase_uid="uid_menor_123",
-            correo="menor@ejemplo.com"
+            correo="menor@ejemplo.com",
         )
         self.client.force_authenticate(user=identidad)
 
-        # 2. Crear fecha de nacimiento de alguien con 15 años
         hace_15_anos = date.today() - timedelta(days=15 * 365)
-        
+
         payload = {
             "tipo_cuenta": "persona",
             "nombre_mostrar": "Estudiante Joven",
             "datos_persona": {
                 "nombres": "Juan",
                 "apellidos": "Pérez",
-                "fecha_nacimiento": hace_15_anos.strftime("%Y-%m-%d")
+                "fecha_nacimiento": hace_15_anos.strftime("%Y-%m-%d"),
             },
-            "acepta_privacidad": True
+            "acepta_privacidad": True,
         }
 
         url = reverse("auth-registro")
         response = self.client.post(url, payload, format="json")
 
-        # 3. Validar rechazo HTTP 400
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-
-        # 4. Validar que el mensaje exacto viaje en el nodo correcto del JSON
         self.assertIn("datos_persona", response.data)
         self.assertIn("fecha_nacimiento", response.data["datos_persona"])
         self.assertEqual(
             response.data["datos_persona"]["fecha_nacimiento"][0],
-            "Usuario menor de edad, no puede registrarse."
+            "Usuario menor de edad, no puede registrarse.",
+        )
+        self.assertFalse(
+            Usuario.objects.filter(firebase_uid="uid_menor_123").exists()
+        )
+        mock_delete_user.assert_called_once_with(
+            "uid_menor_123", app=mock_firebase_app.return_value
         )
 
-        # 5. Comprobar que Django no guardó el documento en MongoDB
-        self.assertFalse(Usuario.objects.filter(firebase_uid="uid_menor_123").exists())
+    @patch("usuarios.views.fb_auth.delete_user")
+    @patch("usuarios.views._firebase_app")
+    def test_correo_viene_solo_del_token_e_ignora_el_del_body(
+        self, mock_firebase_app, mock_delete_user
+    ):
+        """Usa el correo del token de Firebase, ignora campos extra y registra privacidad_aceptada_en."""
+        identidad = IdentidadFirebase(
+            firebase_uid="uid_token_correo_1",
+            correo="real_token@ejemplo.com",
+        )
+        self.client.force_authenticate(user=identidad)
 
-        # 6. Comprobar que el backend ordenó a Firebase borrar la cuenta huérfana
-        mock_delete_user.assert_called_once_with("uid_menor_123", app=mock_firebase_app.return_value)
+        payload = {
+            "tipo_cuenta": "persona",
+            "nombre_mostrar": "Usuario Token",
+            "correo": "falso_en_body@ejemplo.com",
+            "rol": "admin",
+            "is_active": False,
+            "datos_persona": {
+                "nombres": "Ana",
+                "apellidos": "Soto",
+                "fecha_nacimiento": "1995-03-10",
+            },
+            "acepta_privacidad": True,
+        }
+
+        url = reverse("auth-registro")
+        response = self.client.post(url, payload, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["correo"], "real_token@ejemplo.com")
+
+        usuario = Usuario.objects.get(firebase_uid="uid_token_correo_1")
+        self.assertEqual(usuario.correo, "real_token@ejemplo.com")
+        self.assertEqual(usuario.rol, Usuario.Rol.CLIENTE)
+        self.assertTrue(usuario.is_active)
+        self.assertIsNotNone(usuario.privacidad_aceptada_en)
+        mock_delete_user.assert_not_called()
+
+    @patch("usuarios.views.fb_auth.delete_user")
+    @patch("usuarios.views._firebase_app")
+    def test_sin_correo_en_token_responde_400_y_hace_rollback(
+        self, mock_firebase_app, mock_delete_user
+    ):
+        """Si el token no trae correo, responde 400 y elimina la cuenta huérfana en Firebase."""
+        identidad = IdentidadFirebase(
+            firebase_uid="uid_sin_correo_1",
+            correo="",
+        )
+        self.client.force_authenticate(user=identidad)
+
+        payload = {
+            "tipo_cuenta": "persona",
+            "nombre_mostrar": "Sin Correo",
+            "correo": "inventado@ejemplo.com",
+            "datos_persona": {
+                "nombres": "Luis",
+                "apellidos": "Ríos",
+                "fecha_nacimiento": "1992-07-20",
+            },
+            "acepta_privacidad": True,
+        }
+
+        url = reverse("auth-registro")
+        response = self.client.post(url, payload, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("correo", response.data)
+        self.assertFalse(
+            Usuario.objects.filter(firebase_uid="uid_sin_correo_1").exists()
+        )
+        mock_delete_user.assert_called_once_with(
+            "uid_sin_correo_1", app=mock_firebase_app.return_value
+        )
+
+    @patch("usuarios.views.fb_auth.delete_user")
+    @patch("usuarios.views._firebase_app")
+    def test_sin_aceptar_privacidad_responde_400_y_hace_rollback(
+        self, mock_firebase_app, mock_delete_user
+    ):
+        """Si acepta_privacidad es False o falta, responde 400 y hace rollback en Firebase."""
+        identidad = IdentidadFirebase(
+            firebase_uid="uid_sin_priv_1",
+            correo="privacidad@ejemplo.com",
+        )
+        self.client.force_authenticate(user=identidad)
+
+        payload = {
+            "tipo_cuenta": "persona",
+            "nombre_mostrar": "Sin Privacidad",
+            "datos_persona": {
+                "nombres": "Sofía",
+                "apellidos": "Mora",
+                "fecha_nacimiento": "1994-11-05",
+            },
+            "acepta_privacidad": False,
+        }
+
+        url = reverse("auth-registro")
+        response = self.client.post(url, payload, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("acepta_privacidad", response.data)
+        self.assertFalse(
+            Usuario.objects.filter(firebase_uid="uid_sin_priv_1").exists()
+        )
+        mock_delete_user.assert_called_once_with(
+            "uid_sin_priv_1", app=mock_firebase_app.return_value
+        )
+
+    @patch("usuarios.views.fb_auth.delete_user")
+    @patch("usuarios.views._firebase_app")
+    def test_telefono_duplicado_responde_409_y_hace_rollback(
+        self, mock_firebase_app, mock_delete_user
+    ):
+        """Si el teléfono ya está registrado, responde 409 y elimina la cuenta huérfana en Firebase."""
+        crear_indices_nativos()
+
+        Usuario.objects.create(
+            firebase_uid="uid_existente_tel",
+            correo="existente@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            nombre_mostrar="Existente",
+            telefono="+56911112222",
+            datos_persona=DatosPersona(
+                nombres="Pedro",
+                apellidos="Díaz",
+                fecha_nacimiento=date(1990, 1, 1),
+            ),
+        )
+
+        identidad = IdentidadFirebase(
+            firebase_uid="uid_nuevo_tel_duplicado",
+            correo="nuevo_tel@ejemplo.com",
+        )
+        self.client.force_authenticate(user=identidad)
+
+        payload = {
+            "tipo_cuenta": "persona",
+            "nombre_mostrar": "Duplicado Tel",
+            "telefono": "911112222",
+            "datos_persona": {
+                "nombres": "Pedro",
+                "apellidos": "Duplicado",
+                "fecha_nacimiento": "1991-02-02",
+            },
+            "acepta_privacidad": True,
+        }
+
+        url = reverse("auth-registro")
+        response = self.client.post(url, payload, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertFalse(
+            Usuario.objects.filter(firebase_uid="uid_nuevo_tel_duplicado").exists()
+        )
+        mock_delete_user.assert_called_once_with(
+            "uid_nuevo_tel_duplicado", app=mock_firebase_app.return_value
+        )
