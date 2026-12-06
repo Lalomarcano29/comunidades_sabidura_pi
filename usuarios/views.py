@@ -804,11 +804,13 @@ class ActividadDetalleView(APIView):
         }),
     )
     def get(self, request, actividad_id):
+        # Manejo de ID mal formado
         try:
             oid = ObjectId(str(actividad_id))
         except (InvalidId, TypeError):
-            return Response({"detail": "Actividad no encontrada."}, status=status.HTTP_404_NOT_FOUND)
+            return Response({"detail": "Actividad no encontrada"}, status=status.HTTP_404_NOT_FOUND)
 
+        # Filtro de visibilidad
         actividad = Actividad.objects.filter(
             Q(pk=oid)
             & (
@@ -817,9 +819,11 @@ class ActividadDetalleView(APIView):
             )
         ).first()
 
+        # ID bien formado pero no existe o no tengo permisos
         if not actividad:
-            return Response({"detail": "Actividad no encontrada."}, status=status.HTTP_404_NOT_FOUND)
+            return Response({"detail": "Actividad no encontrada"}, status=status.HTTP_404_NOT_FOUND)
 
+        # Retorno íntegro de la ficha serializada
         return Response(ActividadSerializer(actividad, context={"request": request}).data, status=status.HTTP_200_OK)
 
     @extend_schema(
@@ -849,7 +853,6 @@ class ActividadDetalleView(APIView):
         serializer.is_valid(raise_exception=True)
         datos = serializer.validated_data
 
-        # Si el JSON viene vacío, simplemente devolvemos la actividad intacta
         if not datos:
             return Response(ActividadSerializer(actividad, context={"request": request}).data, status=status.HTTP_200_OK)
 
@@ -863,9 +866,10 @@ class ActividadDetalleView(APIView):
             actividad.descripcion = datos["descripcion"]
             
         if "horario" in datos:
-            actividad.horario.inicio = datos["horario"]["inicio"]
-            actividad.horario.fin = datos["horario"]["fin"]
-            # El campo duracion_minutos se recalcula automáticamente en el modelo al hacer save()
+            if "inicio" in datos["horario"]:
+                actividad.horario.inicio = datos["horario"]["inicio"]
+            if "fin" in datos["horario"]:
+                actividad.horario.fin = datos["horario"]["fin"]
 
         if "estado" in datos and datos["estado"] == Actividad.Estado.CANCELADA:
             actividad.estado = Actividad.Estado.CANCELADA
@@ -877,7 +881,6 @@ class ActividadDetalleView(APIView):
             detalle = exc.message_dict if hasattr(exc, "message_dict") else {"detail": exc.messages}
             return Response(detalle, status=status.HTTP_400_BAD_REQUEST)
 
-        # Si se modificó el título o se canceló, sincronizamos el documento en Firestore
         if sincronizar_chat:
             sincronizar_sala_chat_actividad(actividad)
 
