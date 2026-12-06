@@ -17,6 +17,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
+from rest_framework.exceptions import Throttled
 
 from .authentication import FirebaseTokenSinPerfil
 from .geo import distancia_aproximada_km
@@ -1062,7 +1063,7 @@ class ActividadesCercanasView(APIView):
             400: OpenApiResponse(description="400 Bad Request: coordenadas o radio inválidos."),
         }),
     )
-    
+
     def post(self, request):
         serializer = ProximidadSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -1107,6 +1108,14 @@ class RecuperarPasswordView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
     throttle_classes = [LoginRateThrottle]
+
+    def handle_exception(self, exc):
+        if isinstance(exc, Throttled):
+            return Response(
+                {"detail": "Demasiados intentos."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        return super().handle_exception(exc)
 
     @extend_schema(
         summary="Solicitar recuperación de contraseña",

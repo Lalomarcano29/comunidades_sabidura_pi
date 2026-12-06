@@ -648,7 +648,16 @@ def enviar_correo_recuperacion(correo: str) -> None:
         raise ServicioAutenticacionNoDisponible("Servicio de autenticación no disponible.") from exc
 
     if resp.status_code != 200:
-        logger.warning("Error enviando recuperación a Firebase: %s", resp.text)
+        codigo_fb = ""
+        try:
+            codigo_fb = ((resp.json() or {}).get("error") or {}).get("message", "")
+        except ValueError:
+            codigo_fb = ""
+        logger.warning(
+            "Error enviando recuperación a Firebase (HTTP %s, código %s)",
+            resp.status_code,
+            codigo_fb or "desconocido",
+        )
         raise ErrorServicio("No fue posible procesar la solicitud de recuperación.")
 
 

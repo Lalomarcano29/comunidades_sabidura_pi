@@ -1,11 +1,14 @@
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
-from unittest.mock import patch
-
-from django.test import TransactionTestCase
+import os
+import unittest
+from unittest.mock import patch, MagicMock
+import time
+from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from django.core.cache import cache
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -623,3 +626,116 @@ class CatalogoFiltrosTestCase(TransactionTestCase):
         self.assertEqual(len(resp_vacio.data), 0, "No debe traer actividades de otras comunas.")
         print(f"-> Actividades devueltas: {len(resp_vacio.data)} (Descarte correcto)")
         print("--- FIN PRUEBA DE COMUNAS ---\n")
+
+
+class RecuperarPasswordTestCase(TransactionTestCase):
+    """Pruebas de recuperación de contraseña por backend."""
+
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.url = reverse("auth-recuperar-clave")
+
+    def test_1_correo_invalido_responde_400(self):
+        """Formato de correo inválido devuelve 400 sin llamar a Firebase."""
+        with patch("usuarios.services.requests.post") as mock_post:
+            resp = self.client.post(self.url, {"correo": "no-es-un-correo"}, format="json")
+
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("correo", resp.data)
+        mock_post.assert_not_called()
+
+    @override_settings(FIREBASE_WEB_API_KEY="api-key-prueba")
+    def test_2_respuesta_generica_en_correo_existente_e_inexistente(self):
+        """Responde 200 con el mismo mensaje neutral exista o no la cuenta."""
+        mensaje_esperado = (
+            "Si el correo está registrado, en breve recibirás instrucciones para "
+            "restablecer tu contraseña."
+        )
+        respuesta_ok = MagicMock(status_code=200)
+
+        with patch("usuarios.services.requests.post", return_value=respuesta_ok) as mock_post:
+            resp_existe = self.client.post(
+                self.url, {"correo": "  Usuario@Ejemplo.com  "}, format="json"
+            )
+            resp_no_existe = self.client.post(
+                self.url, {"correo": "nadie@ejemplo.com"}, format="json"
+            )
+
+        self.assertEqual(resp_existe.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_existe.data["detail"], mensaje_esperado)
+        self.assertEqual(resp_no_existe.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_no_existe.data["detail"], mensaje_esperado)
+        self.assertEqual(mock_post.call_count, 2)
+        self.assertEqual(
+            mock_post.call_args_list[0].kwargs["json"]["email"], "usuario@ejemplo.com"
+        )
+
+    @override_settings(FIREBASE_WEB_API_KEY="api-key-prueba")
+    def test_3_error_firebase_responde_200_y_log_no_expone_correo_ni_body(self):
+        """Si Firebase falla (ej. 400/500), mantiene 200 neutral y no loguea el correo ni resp.text."""
+        correo_sensible = "privado.usuario@ejemplo.com"
+        respuesta_error = MagicMock(
+            status_code=400,
+            text=f"Error detallado para {correo_sensible}",
+        )
+        respuesta_error.json.return_value = {"error": {"message": "INVALID_EMAIL"}}
+
+        with (
+            patch("usuarios.services.requests.post", return_value=respuesta_error),
+            self.assertLogs("usuarios.services", level="WARNING") as logs,
+        ):
+            resp = self.client.post(self.url, {"correo": correo_sensible}, format="json")
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        texto_logs = "\n".join(logs.output)
+        self.assertNotIn(correo_sensible, texto_logs)
+        self.assertNotIn("Error detallado para", texto_logs)
+        self.assertIn("400", texto_logs)
+        self.assertIn("INVALID_EMAIL", texto_logs)
+
+    @override_settings(
+        REST_FRAMEWORK={
+            "DEFAULT_AUTHENTICATION_CLASSES": [
+                "usuarios.authentication.FirebaseAuthentication",
+            ],
+            "DEFAULT_PERMISSION_CLASSES": [
+                "rest_framework.permissions.IsAuthenticated",
+            ],
+            "UNAUTHENTICATED_USER": None,
+            "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+            "DEFAULT_RENDERER_CLASSES": [
+                "rest_framework.renderers.JSONRenderer",
+            ],
+            "DEFAULT_THROTTLE_CLASSES": [
+                "rest_framework.throttling.AnonRateThrottle",
+            ],
+            "DEFAULT_THROTTLE_RATES": {
+                "anon": "10/min",
+                "login": "10/min",
+            },
+        }
+    )
+    def test_4_limite_mas_de_10_solicitudes_por_minuto_devuelve_429(self):
+        """Al superar las 10 solicitudes por minuto, responde 429 con 'Demasiados intentos.'."""
+        from usuarios.views import LoginRateThrottle
+
+        timer_anterior = getattr(LoginRateThrottle, "timer", None)
+        LoginRateThrottle.timer = time.time
+        cache.clear()
+
+        try:
+            with patch("usuarios.services.enviar_correo_recuperacion"):
+                for _ in range(10):
+                    r = self.client.post(self.url, {"correo": "test@ejemplo.com"}, format="json")
+                    self.assertEqual(r.status_code, status.HTTP_200_OK)
+
+                r_bloqueada = self.client.post(
+                    self.url, {"correo": "test@ejemplo.com"}, format="json"
+                )
+
+            self.assertEqual(r_bloqueada.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+            self.assertEqual(r_bloqueada.data["detail"], "Demasiados intentos.")
+        finally:
+            LoginRateThrottle.timer = timer_anterior
+            cache.clear()
