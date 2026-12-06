@@ -127,3 +127,28 @@ export async function actualizarHabilidadesPerfil(
 
   return respuesta.json();
 }
+
+export async function enviarDocumentosOrganizacion(usuarioFirebase, datos) {
+  const token = await usuarioFirebase.getIdToken();
+  const respuesta = await fetch(urlApi("/api/perfil/documentos/"), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: datos,
+  });
+
+  const resultado = await respuesta.json().catch(() => ({}));
+
+  if (!respuesta.ok) {
+    const detalle =
+      resultado.detail ||
+      Object.entries(resultado)
+        .map(([campo, error]) => `${campo}: ${error}`)
+        .join(" ");
+
+    throw new Error(
+      detalle || `Django respondió con HTTP ${respuesta.status}.`,
+    );
+  }
+
+  return resultado;
+}

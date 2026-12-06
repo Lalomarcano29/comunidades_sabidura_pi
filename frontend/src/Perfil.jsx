@@ -3,6 +3,7 @@ import {
   actualizarMiPerfil,
   actualizarFotoPerfil,
   actualizarHabilidadesPerfil,
+  enviarDocumentosOrganizacion,
   obtenerCatalogoHabilidades,
 } from "./api.js";
 
@@ -111,6 +112,34 @@ export default function Perfil({ perfil, onPerfilActualizado }) {
       setMensaje("Fotografía actualizada.");
     } catch (error) {
       setMensaje(`No se pudo actualizar la fotografía. ${error.message}`);
+    } finally {
+      setGuardando(false);
+    }
+  }
+  async function guardarDocumentos(e) {
+    e.preventDefault();
+    if (guardando) return;
+
+    const usuario = auth.currentUser;
+    if (!usuario) {
+      setMensaje("Vuelve a iniciar sesión para enviar los documentos.");
+      return;
+    }
+
+    const formulario = e.currentTarget;
+    const datos = new FormData(formulario);
+    setGuardando(true);
+    setMensaje("");
+
+    try {
+      const { mensaje: confirmacion, ...perfilActualizado } =
+        await enviarDocumentosOrganizacion(usuario, datos);
+
+      onPerfilActualizado(perfilActualizado);
+      formulario.reset();
+      setMensaje(confirmacion || "Documentos enviados para revisión.");
+    } catch (error) {
+      setMensaje(`No se pudieron enviar los documentos. ${error.message}`);
     } finally {
       setGuardando(false);
     }
@@ -453,6 +482,47 @@ export default function Perfil({ perfil, onPerfilActualizado }) {
             </form>
           )}
         </section>
+
+        {["empresa", "institucion"].includes(perfil.tipo_cuenta) && (
+          <section aria-labelledby="titulo-documentos">
+            <h3 id="titulo-documentos">Documentos de la organización</h3>
+            <p>
+              Adjunta los cuatro documentos para solicitar autorización para
+              publicar.
+            </p>
+
+            <form onSubmit={guardarDocumentos}>
+              <fieldset disabled={guardando}>
+                <legend>Archivos obligatorios</legend>
+
+                {[
+                  ["erut", "e-RUT de la organización"],
+                  [
+                    "documento_representacion",
+                    "Documento de representación legal",
+                  ],
+                  ["cedula_anverso", "Cédula del representante (frente)"],
+                  ["cedula_reverso", "Cédula del representante (reverso)"],
+                ].map(([campo, etiqueta]) => (
+                  <div className="form-field" key={campo}>
+                    <label htmlFor={`documento-${campo}`}>{etiqueta}</label>
+                    <input
+                      id={`documento-${campo}`}
+                      name={campo}
+                      type="file"
+                      accept=".pdf,.jpg,.jpeg,.png,.webp"
+                      required
+                    />
+                  </div>
+                ))}
+
+                <button type="submit" className="btn-primary">
+                  {guardando ? "Enviando…" : "Enviar documentos"}
+                </button>
+              </fieldset>
+            </form>
+          </section>
+        )}
 
         {mensaje && <p role="status">{mensaje}</p>}
       </div>

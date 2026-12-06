@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createUserWithEmailAndPassword } from "firebase/auth";
 import { auth } from "./firebase.js";
 import { registrarPerfil } from "./api.js";
+import marcaPersonas from "./assets/marca-personas.svg";
+import marcaCentro from "./assets/marca-centro.svg";
 export default function Registro({ onVolver }) {
   const [erroresRegistro, setErroresRegistro] = useState({});
   const [mensaje, setMensaje] = useState("");
@@ -9,6 +11,7 @@ export default function Registro({ onVolver }) {
   const [usuarioPendiente, setUsuarioPendiente] = useState(null);
   const [completado, setCompletado] = useState(false);
   const [tipoCuenta, setTipoCuenta] = useState("persona");
+  const avisoPrivacidadRef = useRef(null);
 
   function textoError(valor) {
     if (typeof valor === "string") return valor;
@@ -169,7 +172,9 @@ export default function Registro({ onVolver }) {
           rut: textoError(entidad?.rut),
           razonSocial: textoError(entidad?.razon_social),
           nombreMostrar:
-            tipoCuenta !== "persona" ? textoError(respuesta.nombre_mostrar) : "",
+            tipoCuenta !== "persona"
+              ? textoError(respuesta.nombre_mostrar)
+              : "",
           fechaCreacion: textoError(entidad?.fecha_creacion),
           telefono: textoError(respuesta.telefono),
           correo: textoError(respuesta.correo),
@@ -207,9 +212,21 @@ export default function Registro({ onVolver }) {
   }
 
   return (
-    <main className="login-page">
+    <main className="login-page registro-pagina">
       <div className="login-container">
+        <header className="inicio-sesion__marca">
+          <span className="inicio-sesion__simbolo" aria-hidden="true">
+            <img src={marcaPersonas} alt="" />
+            <img src={marcaCentro} alt="" />
+          </span>
+          <span>Comunidades de Sabiduría</span>
+        </header>
+
         <h1>Crear una cuenta</h1>
+        <p className="registro-pagina__introduccion">
+          Únete a la comunidad y participa en actividades, talleres y redes de
+          apoyo.
+        </p>
 
         <form onSubmit={handleRegistro}>
           <fieldset
@@ -383,7 +400,14 @@ export default function Registro({ onVolver }) {
               Acepto el aviso de privacidad
             </label>
             {mostrarError("acepta_privacidad")}
-            <a href="#aviso-privacidad">Leer el aviso de privacidad</a>
+            <button
+            type="button"
+            className="registro-pagina__enlace-aviso"
+            aria-haspopup="dialog"
+            onClick={() => avisoPrivacidadRef.current?.showModal()}
+          >
+            Leer el aviso de privacidad
+          </button>
           </div>
 
           <button
@@ -409,24 +433,36 @@ export default function Registro({ onVolver }) {
             Volver a iniciar sesión
           </button>
         </form>
-        <section
-          id="aviso-privacidad"
-          aria-labelledby="titulo-aviso"
-          tabIndex={-1}
+        <dialog
+        id="aviso-privacidad"
+        ref={avisoPrivacidadRef}
+        aria-labelledby="titulo-aviso"
         >
-          <h2 id="titulo-aviso">Aviso de privacidad</h2>
-          <p>
-            Usamos los datos de registro para crear tu cuenta y gestionar tu
-            acceso. Según el tipo de cuenta, pedimos datos personales o de tu
-            organización. El teléfono es opcional.
-          </p>
-          <p>
-            Si usas la búsqueda por cercanía, la ubicación del dispositivo se
-            usa para calcular distancias y no se guarda. Los documentos que
-            envían las organizaciones son privados y se usan para su revisión.
-          </p>
-          <p>Puedes solicitar que corrijamos o eliminemos tus datos.</p>
-        </section>
+                    <header className="registro-pagina__cabecera-aviso">
+            <h2 id="titulo-aviso">Aviso de privacidad</h2>
+            <button
+              type="button"
+              className="registro-pagina__cerrar-aviso"
+              aria-label="Cerrar aviso de privacidad"
+              onClick={() => avisoPrivacidadRef.current?.close()}
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </header>
+          <div className="registro-pagina__contenido-aviso">
+            <p>
+              Usamos los datos de registro para crear tu cuenta y gestionar tu
+              acceso. Según el tipo de cuenta, pedimos datos personales o de tu
+              organización. El teléfono es opcional.
+            </p>
+            <p>
+              Si usas la búsqueda por cercanía, la ubicación del dispositivo se
+              usa para calcular distancias y no se guarda. Los documentos que
+              envían las organizaciones son privados y se usan para su revisión.
+            </p>
+            <p>Puedes solicitar que corrijamos o eliminemos tus datos.</p>
+          </div>
+        </dialog>
       </div>
     </main>
   );

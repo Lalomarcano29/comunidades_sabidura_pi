@@ -1,14 +1,18 @@
 import { useState } from "react";
 import "./App.css";
+import ilustracionComunitaria from "./assets/ilustracion-comunitaria.png";
 import { signInWithEmailAndPassword } from "firebase/auth";
 import { auth } from "./firebase.js";
 import { obtenerMiPerfil } from "./api.js";
 import Registro from "./Registro.jsx";
 import Perfil from "./Perfil.jsx";
+import marcaPersonas from "./assets/marca-personas.svg";
+import marcaCentro from "./assets/marca-centro.svg";
 
 function App() {
   const [correo, setCorreo] = useState("");
   const [contrasena, setContrasena] = useState("");
+  const [mostrarContrasena, setMostrarContrasena] = useState(false);
   const [mensaje, setMensaje] = useState("");
   const [cargando, setCargando] = useState(false);
   const [mostrarRegistro, setMostrarRegistro] = useState(false);
@@ -60,56 +64,35 @@ function App() {
   }
 
   return (
-    <main className="login-page">
+    <main className="login-page inicio-sesion">
       <div className="login-container">
-        <header className="app-header">
-          <div className="app-logo" aria-hidden="true">
-            <span>👥</span>
-          </div>
-
-          <div className="app-brand">
-            Comunidades
-            <br />
-            de Sabiduría
-          </div>
+        <header className="inicio-sesion__marca">
+          <span className="inicio-sesion__simbolo" aria-hidden="true">
+            <img src={marcaPersonas} alt="" />
+            <img src={marcaCentro} alt="" />
+          </span>
+          <span>Comunidades de Sabiduría</span>
         </header>
 
-        <div
-          className="login-banner"
-          role="img"
-          aria-label="Ilustración de plantas creciendo bajo el sol"
-        >
-          <svg viewBox="0 0 440 112" preserveAspectRatio="xMidYMid slice">
-            <rect width="440" height="112" fill="#deebdd" />
-            <circle cx="370" cy="26" r="39" fill="#f1bf74" />
+        <h1>Inicio de sesión</h1>
+        <p className="login-subtitle">
+          Conectando generaciones, compartiendo saberes y construyendo
+          comunidad.
+        </p>
 
-            <path d="M0 90 Q120 55 210 87 T440 64 V112 H0Z" fill="#91b091" />
-            <path d="M0 112 Q105 79 205 107 T440 93 V112Z" fill="#386d53" />
-
-            <g stroke="#205a42" strokeWidth="4" fill="#205a42">
-              <path d="M110 104 V43" />
-              <path d="M110 68 Q75 65 68 38 Q101 37 110 68" />
-              <path d="M110 48 Q119 18 150 20 Q147 47 110 48" />
-
-              <path d="M218 104 V64" />
-              <path d="M218 78 Q188 72 185 52 Q210 51 218 78" />
-              <path d="M218 67 Q229 44 254 44 Q247 66 218 67" />
-            </g>
-
-            <path
-              d="M20 108 L85 96 M290 108 L360 94"
-              stroke="#f7f4ec"
-              strokeWidth="3"
-              strokeLinecap="round"
-            />
-          </svg>
-        </div>
+        <img
+          src={ilustracionComunitaria}
+          alt=""
+          width="300"
+          height="124"
+          className="inicio-sesion__ilustracion"
+        />
 
         <h1>Iniciar sesión</h1>
         <p className="login-subtitle">Accede a tu comunidad.</p>
 
         <form onSubmit={handleSubmit}>
-          <div className="form-field">
+                  <div className="form-field">
             <label htmlFor="correo">Correo electrónico</label>
             <input
               id="correo"
@@ -124,16 +107,32 @@ function App() {
 
           <div className="form-field">
             <label htmlFor="contrasena">Contraseña</label>
-            <input
-              id="contrasena"
-              required
-              type="password"
-              placeholder="••••••••"
-              autoComplete="current-password"
-              value={contrasena}
-              onChange={(e) => setContrasena(e.target.value)}
-            />
+            <div className="inicio-sesion__clave">
+              <input
+                id="contrasena"
+                type={mostrarContrasena ? "text" : "password"}
+                required
+                placeholder="••••••••"
+                autoComplete="current-password"
+                value={contrasena}
+                onChange={(e) => setContrasena(e.target.value)}
+              />
+              <button
+                type="button"
+                aria-controls="contrasena"
+                aria-label={
+                  mostrarContrasena
+                    ? "Ocultar contraseña"
+                    : "Mostrar contraseña"
+                }
+                onClick={() => setMostrarContrasena((visible) => !visible)}
+              >
+                {mostrarContrasena ? "Ocultar" : "Mostrar"}
+              </button>
+            </div>
           </div>
+
+
 
           {mensaje && (
             <p className="form-message" role="status">
