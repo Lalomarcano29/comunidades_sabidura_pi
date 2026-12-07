@@ -1,158 +1,422 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import "./App.css";
-import { signInWithEmailAndPassword } from "firebase/auth";
-import { auth } from "./firebase.js";
-import { obtenerMiPerfil } from "./api.js";
+import ilustracionComunitaria from "./assets/ilustracion-comunitaria.png";
+import marcaPersonas from "./assets/marca-personas.svg";
+import marcaCentro from "./assets/marca-centro.svg";
+import { iniciarSesionBackend, solicitarRecuperacionClave } from "./api.js";
+import { useAuth } from "./context/useAuth.js";
 import Registro from "./Registro.jsx";
 import Perfil from "./Perfil.jsx";
+import Actividades from "./Actividades.jsx";
+import CrearActividad from "./CrearActividad.jsx";
 
 function App() {
+  const {
+    perfil,
+    estaAutenticado,
+    avisoSesion,
+    guardarSesion,
+    actualizarPerfilLocal,
+    cerrarSesion,
+  } = useAuth();
+
   const [correo, setCorreo] = useState("");
   const [contrasena, setContrasena] = useState("");
+  const [recordarme, setRecordarme] = useState(() => sessionStorage.getItem("cs_recordarme") !== "false",);
+  const [mostrarContrasena, setMostrarContrasena] = useState(false);
   const [mensaje, setMensaje] = useState("");
+  const [esError, setEsError] = useState(false);
+  const mensajeLogin = mensaje || avisoSesion;
+  const errorLogin = mensaje ? esError : Boolean(avisoSesion);
   const [cargando, setCargando] = useState(false);
   const [mostrarRegistro, setMostrarRegistro] = useState(false);
-  const [perfil, setPerfil] = useState(null);
+  const [tokenRegistroPendiente, setTokenRegistroPendiente] = useState(null);
+  const [modoRecuperar, setModoRecuperar] = useState(false);
+  const [vistaActiva, setVistaActiva] = useState(() => {
+    const vistaGuardada = sessionStorage.getItem("cs_vista_activa");
 
-  const handleSubmit = async (e) => {
+    const vistasPermitidas = ["actividades", "perfil", "crear-actividad"];
+
+    return vistasPermitidas.includes(vistaGuardada)
+      ? vistaGuardada
+      : "actividades";
+  });
+
+  useEffect(() => {
+    sessionStorage.setItem("cs_vista_activa", vistaActiva);
+  }, [vistaActiva]);
+  const [abrirInscritasAlEntrar, setAbrirInscritasAlEntrar] = useState(false);
+  const [avisoActividad, setAvisoActividad] = useState("");
+
+  useEffect(() => {
+  sessionStorage.setItem("cs_recordarme", String(recordarme));
+}, [recordarme]);
+
+  const handleSubmitLogin = async (e) => {
     e.preventDefault();
+    setMensaje("");
+    setEsError(false);
+    setTokenRegistroPendiente(null);
 
     const email = correo.trim();
     if (!email || !contrasena) {
+      setEsError(true);
       setMensaje("Debes completar todos los campos.");
       return;
     }
 
+    setCargando(true);
     setMensaje("Iniciando sesión…");
+
+    try {
+      const sesion = await iniciarSesionBackend(email, contrasena);
+      guardarSesion(sesion, recordarme);
+      setContrasena("");
+      setMensaje("");
+      setAvisoActividad("");
+      setAbrirInscritasAlEntrar(false);
+      setVistaActiva("actividades");
+    } catch (error) {
+      setEsError(true);
+      if (error.status === 403 && error.datos?.codigo === "perfil_incompleto") {
+        setTokenRegistroPendiente(error.datos?.id_token || null);
+        setMensaje(
+          error.message ||
+            "Tu registro está incompleto. Completa el registro para continuar.",
+        );
+      } else {
+        setMensaje(
+          error.message ||
+            "No fue posible iniciar sesión. Verifica tus datos e inténtalo nuevamente.",
+        );
+      }
+    } finally {
+      setCargando(false);
+    }
+  };
+
+  const handleRecuperar = async (e) => {
+    e.preventDefault();
+    setMensaje("");
+    setEsError(false);
+
+    const email = correo.trim();
+    if (!email) {
+      setEsError(true);
+      setMensaje("Ingresa tu correo electrónico.");
+      return;
+    }
 
     setCargando(true);
     try {
-      const resultado = await signInWithEmailAndPassword(
-        auth,
-        email,
-        contrasena,
-      );
-      setMensaje("Sesión iniciada. Consultando tu perfil…");
-
-      try {
-        const perfilRecibido = await obtenerMiPerfil(resultado.user);
-        setPerfil(perfilRecibido);
-      } catch (errorPerfil) {
-        console.error("Consulta de perfil:", errorPerfil.message);
-        setMensaje(
-          "Firebase confirmó el acceso, pero no pudimos cargar el perfil.",
-        );
-      }
-    } catch (error) {
-      console.error("Inicio de sesión:", error.message);
+      const resp = await solicitarRecuperacionClave(email);
       setMensaje(
-        "No pudimos iniciar sesión. Revisa tus datos e inténtalo nuevamente.",
+        resp.detail ||
+          "Si el correo está registrado, en breve recibirás instrucciones para restablecer tu contraseña.",
+      );
+    } catch (error) {
+      setEsError(true);
+      setMensaje(
+        error.message ||
+          "No fue posible procesar la solicitud de recuperación.",
       );
     } finally {
       setCargando(false);
     }
   };
-  if (perfil) {
-    return <Perfil perfil={perfil} onPerfilActualizado={setPerfil} />;
+
+  if (estaAutenticado && perfil) {
+    if (vistaActiva === "perfil") {
+      return (
+        <Perfil
+          perfil={perfil}
+          onPerfilActualizado={actualizarPerfilLocal}
+          onCerrarSesion={cerrarSesion}
+          onIrAExplorar={() => {
+            setAvisoActividad("");
+            setAbrirInscritasAlEntrar(false);
+            setVistaActiva("actividades");
+          }}
+          onIrAInscritas={() => {
+            setAvisoActividad("");
+            setAbrirInscritasAlEntrar(true);
+            setVistaActiva("actividades");
+          }}
+          onIrACrear={() => {
+            setAvisoActividad("");
+            setVistaActiva("crear-actividad");
+          }}
+        />
+      );
+    }
+
+    if (vistaActiva === "crear-actividad") {
+      return (
+        <CrearActividad
+          perfil={perfil}
+          onVolver={() => {
+            setAbrirInscritasAlEntrar(false);
+            setVistaActiva("actividades");
+          }}
+          onIrAInscritas={() => {
+            setAvisoActividad("");
+            setAbrirInscritasAlEntrar(true);
+            setVistaActiva("actividades");
+          }}
+          onIrAPerfil={() => {
+            setAvisoActividad("");
+            setVistaActiva("perfil");
+          }}
+          onActividadCreada={(actividadCreada) => {
+            setAbrirInscritasAlEntrar(false);
+            setAvisoActividad(
+              actividadCreada?.mensaje ||
+                `La actividad «${actividadCreada?.titulo || "nueva"}» fue publicada correctamente.`,
+            );
+            setVistaActiva("actividades");
+          }}
+        />
+      );
+    }
+
+    return (
+      <Actividades
+        key={perfil.id || perfil.correo}
+        perfil={perfil}
+        avisoExterno={avisoActividad}
+        abrirInscritasInicial={abrirInscritasAlEntrar}
+        onCerrarSesion={cerrarSesion}
+        onIrAPerfil={() => {
+          setAvisoActividad("");
+          setVistaActiva("perfil");
+        }}
+        onIrACrear={() => {
+          setAvisoActividad("");
+          setVistaActiva("crear-actividad");
+        }}
+      />
+    );
   }
+
   if (mostrarRegistro) {
-    return <Registro onVolver={() => setMostrarRegistro(false)} />;
+    return (
+      <Registro
+        tokenInicial={tokenRegistroPendiente}
+        correoInicial={correo.trim()}
+        onVolver={() => {
+          setMostrarRegistro(false);
+          setTokenRegistroPendiente(null);
+        }}
+      />
+    );
   }
 
   return (
-    <main className="login-page">
+    <main className="login-page inicio-sesion">
       <div className="login-container">
-        <header className="app-header">
-          <div className="app-logo" aria-hidden="true">
-            <span>👥</span>
-          </div>
-
-          <div className="app-brand">
-            Comunidades
-            <br />
-            de Sabiduría
-          </div>
+        <header className="inicio-sesion__marca">
+          <span className="inicio-sesion__simbolo" aria-hidden="true">
+            <img src={marcaPersonas} alt="" />
+            <img src={marcaCentro} alt="" />
+          </span>
+          <span>Comunidades de Sabiduría</span>
         </header>
 
-        <div
-          className="login-banner"
-          role="img"
-          aria-label="Ilustración de plantas creciendo bajo el sol"
-        >
-          <svg viewBox="0 0 440 112" preserveAspectRatio="xMidYMid slice">
-            <rect width="440" height="112" fill="#deebdd" />
-            <circle cx="370" cy="26" r="39" fill="#f1bf74" />
+        <p className="login-subtitle">
+          Conectando generaciones, compartiendo saberes y construyendo
+          comunidad.
+        </p>
 
-            <path d="M0 90 Q120 55 210 87 T440 64 V112 H0Z" fill="#91b091" />
-            <path d="M0 112 Q105 79 205 107 T440 93 V112Z" fill="#386d53" />
+        <img
+          src={ilustracionComunitaria}
+          alt=""
+          width="300"
+          height="124"
+          className="inicio-sesion__ilustracion"
+        />
 
-            <g stroke="#205a42" strokeWidth="4" fill="#205a42">
-              <path d="M110 104 V43" />
-              <path d="M110 68 Q75 65 68 38 Q101 37 110 68" />
-              <path d="M110 48 Q119 18 150 20 Q147 47 110 48" />
+        {!modoRecuperar ? (
+          <>
+            <h1>¡Bienvenido/a!</h1>
+            <p className="login-subtitle">Inicia sesión en tu comunidad.</p>
 
-              <path d="M218 104 V64" />
-              <path d="M218 78 Q188 72 185 52 Q210 51 218 78" />
-              <path d="M218 67 Q229 44 254 44 Q247 66 218 67" />
-            </g>
+            <form onSubmit={handleSubmitLogin}>
+              <div className="form-field">
+                <label htmlFor="correo">Correo electrónico</label>
+                <input
+                  id="correo"
+                  type="email"
+                  required
+                  placeholder="nombre@correo.cl"
+                  autoComplete="username"
+                  value={correo}
+                  onChange={(e) => setCorreo(e.target.value)}
+                />
+              </div>
 
-            <path
-              d="M20 108 L85 96 M290 108 L360 94"
-              stroke="#f7f4ec"
-              strokeWidth="3"
-              strokeLinecap="round"
-            />
-          </svg>
-        </div>
+              <div className="form-field">
+                <label htmlFor="contrasena">Contraseña</label>
+                <div className="inicio-sesion__clave">
+                  <input
+                    id="contrasena"
+                    type={mostrarContrasena ? "text" : "password"}
+                    required
+                    placeholder="••••••••"
+                    autoComplete="current-password"
+                    value={contrasena}
+                    onChange={(e) => setContrasena(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    aria-controls="contrasena"
+                    aria-label={
+                      mostrarContrasena
+                        ? "Ocultar contraseña"
+                        : "Mostrar contraseña"
+                    }
+                    onClick={() => setMostrarContrasena((visible) => !visible)}
+                  >
+                    {mostrarContrasena ? "Ocultar" : "Mostrar"}
+                  </button>
+                </div>
+              </div>
 
-        <h1>Iniciar sesión</h1>
-        <p className="login-subtitle">Accede a tu comunidad.</p>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "8px",
+                  margin: "4px 0",
+                }}
+              >
+                <label
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    fontSize: "14px",
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={recordarme}
+                    onChange={(e) => setRecordarme(e.target.checked)}
+                    style={{ width: "auto", minHeight: "auto" }}
+                  />
+                  Recordarme
+                </label>
 
-        <form onSubmit={handleSubmit}>
-          <div className="form-field">
-            <label htmlFor="correo">Correo electrónico</label>
-            <input
-              id="correo"
-              type="email"
-              required
-              placeholder="nombre@correo.cl"
-              autoComplete="username"
-              value={correo}
-              onChange={(e) => setCorreo(e.target.value)}
-            />
-          </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMensaje("");
+                    setEsError(false);
+                    setModoRecuperar(true);
+                  }}
+                  style={{
+                    width: "auto",
+                    minHeight: "auto",
+                    padding: "2px 4px",
+                    border: 0,
+                    background: "transparent",
+                    textDecoration: "underline",
+                    fontSize: "14px",
+                    cursor: "pointer",
+                  }}
+                >
+                  ¿Olvidaste tu contraseña?
+                </button>
+              </div>
 
-          <div className="form-field">
-            <label htmlFor="contrasena">Contraseña</label>
-            <input
-              id="contrasena"
-              required
-              type="password"
-              placeholder="••••••••"
-              autoComplete="current-password"
-              value={contrasena}
-              onChange={(e) => setContrasena(e.target.value)}
-            />
-          </div>
+              {mensajeLogin && (
+                <p
+                  className="form-message"
+                  role={errorLogin ? "alert" : "status"}
+                  style={errorLogin ? { color: "#8a2630" } : undefined}
+                >
+                  {mensajeLogin}
+                </p>
+              )}
 
-          {mensaje && (
-            <p className="form-message" role="status">
-              {mensaje}
+              <button type="submit" className="btn-primary" disabled={cargando}>
+                {cargando ? "Iniciando sesión…" : "Iniciar sesión"}
+              </button>
+
+              {tokenRegistroPendiente && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setMostrarRegistro(true)}
+                >
+                  Completar mi registro
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => {
+                  setMensaje("");
+                  setEsError(false);
+                  setMostrarRegistro(true);
+                }}
+              >
+                Crear una cuenta
+              </button>
+            </form>
+          </>
+        ) : (
+          <>
+            <h1>Recuperar contraseña</h1>
+            <p className="login-subtitle">
+              Ingresa tu correo electrónico y te enviaremos instrucciones para
+              restablecer tu contraseña.
             </p>
-          )}
 
-          <button type="submit" className="btn-primary" disabled={cargando}>
-            {cargando ? "Iniciando sesión…" : "Iniciar sesión"}
-          </button>
+            <form onSubmit={handleRecuperar}>
+              <div className="form-field">
+                <label htmlFor="correo-recuperar">Correo electrónico</label>
+                <input
+                  id="correo-recuperar"
+                  type="email"
+                  required
+                  placeholder="nombre@correo.cl"
+                  value={correo}
+                  onChange={(e) => setCorreo(e.target.value)}
+                />
+              </div>
 
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => setMostrarRegistro(true)}
-          >
-            Crear una cuenta
-          </button>
-        </form>
+              {mensaje && (
+                <p
+                  className="form-message"
+                  role={esError ? "alert" : "status"}
+                  style={esError ? { color: "#8a2630" } : undefined}
+                >
+                  {mensaje}
+                </p>
+              )}
+
+              <button type="submit" className="btn-primary" disabled={cargando}>
+                {cargando ? "Enviando…" : "Enviar instrucciones"}
+              </button>
+
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={cargando}
+                onClick={() => {
+                  setMensaje("");
+                  setEsError(false);
+                  setModoRecuperar(false);
+                }}
+              >
+                Volver a iniciar sesión
+              </button>
+            </form>
+          </>
+        )}
       </div>
     </main>
   );

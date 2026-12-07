@@ -1,61 +1,211 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createUserWithEmailAndPassword } from "firebase/auth";
 import { auth } from "./firebase.js";
 import { registrarPerfil } from "./api.js";
-export default function Registro({ onVolver }) {
+import marcaPersonas from "./assets/marca-personas.svg";
+import marcaCentro from "./assets/marca-centro.svg";
+export default function Registro({onVolver, tokenInicial = null, correoInicial = ""}) {
+  const [erroresRegistro, setErroresRegistro] = useState({});
   const [mensaje, setMensaje] = useState("");
   const [enviando, setEnviando] = useState(false);
   const [usuarioPendiente, setUsuarioPendiente] = useState(null);
   const [completado, setCompletado] = useState(false);
+  const [tipoCuenta, setTipoCuenta] = useState("persona");
+  const avisoPrivacidadRef = useRef(null);
 
+  function textoError(valor) {
+    if (typeof valor === "string") return valor;
+    if (!valor || typeof valor !== "object") return "";
+
+    return Object.values(valor).map(textoError).filter(Boolean).join(" ");
+  }
+
+  function atributosError(campo) {
+    return erroresRegistro[campo]
+      ? { "aria-invalid": true, "aria-describedby": `error-${campo}` }
+      : {};
+  }
+
+  function mostrarError(campo) {
+    return erroresRegistro[campo] ? (
+      <p id={`error-${campo}`} role="alert">
+        {erroresRegistro[campo]}
+      </p>
+    ) : null;
+  }
   async function handleRegistro(e) {
     e.preventDefault();
+    setErroresRegistro({});
+    setMensaje("");
 
     const datos = new FormData(e.currentTarget);
-    const nombres = datos.get("nombres").trim();
-    const apellidos = datos.get("apellidos").trim();
-    const correo = datos.get("correo").trim();
-
-    if (!nombres || !apellidos) {
-      setMensaje("Completa tus nombres y apellidos.");
+    if (!datos.has("acepta_privacidad")) {
+      setMensaje("Debes aceptar el aviso de privacidad.");
       return;
     }
+    const correo = datos.get("correo").trim();
+    const hoy = new Date();
+    let datosPerfil;
 
-    setEnviando(true);
-    setMensaje("Creando tu cuenta…");
+    if (tipoCuenta === "persona") {
+      const nombres = datos.get("nombres").trim();
+      const apellidos = datos.get("apellidos").trim();
 
-    let usuario = usuarioPendiente;
-
-    try {
-      if (!usuario) {
-        const resultado = await createUserWithEmailAndPassword(
-          auth,
-          correo,
-          datos.get("contrasena"),
-        );
-        usuario = resultado.user;
-        setUsuarioPendiente(usuario);
+      if (!nombres || !apellidos) {
+        setMensaje("Completa tus nombres y apellidos.");
+        return;
       }
 
-      await registrarPerfil(usuario, {
+      const fechaNacimiento = datos.get("fechaNacimiento");
+      const [anio, mes, dia] = fechaNacimiento.split("-").map(Number);
+      const mesActual = hoy.getMonth() + 1;
+      const diaActual = hoy.getDate();
+      const yaCumplioEsteAnio =
+        mes < mesActual || (mes === mesActual && dia <= diaActual);
+      const edad = hoy.getFullYear() - anio - (yaCumplioEsteAnio ? 0 : 1);
+
+      if (edad < 18) {
+        setMensaje("Debes tener al menos 18 años para registrarte.");
+        return;
+      }
+
+      datosPerfil = {
         tipo_cuenta: "persona",
         nombre_mostrar: `${nombres} ${apellidos}`,
         datos_persona: {
           nombres,
           apellidos,
-          fecha_nacimiento: datos.get("fechaNacimiento"),
+          fecha_nacimiento: fechaNacimiento,
         },
+      };
+    } else {
+      const razonSocial = datos.get("razonSocial").trim();
+      const nombreMostrar = datos.get("nombreMostrar").trim();
+      const fechaCreacion = datos.get("fechaCreacion");
+
+      if (!razonSocial || !nombreMostrar) {
+        setMensaje("Completa la razón social y el nombre para mostrar.");
+        return;
+      }
+
+      if (!fechaCreacion || new Date(`${fechaCreacion}T00:00:00`) > hoy) {
+        setMensaje("Ingresa una fecha de creación válida que no sea futura.");
+        return;
+      }
+
+      const rut = datos.get("rut").toUpperCase().replace(/[.\s]/g, "");
+      const partesRut = rut.match(/^([1-9]\d{6,7})-?([\dK])$/);
+
+      if (!partesRut) {
+        setMensaje(
+          "Ingresa el RUT de la organización con su dígito verificador.",
+        );
+        return;
+      }
+
+      const [, numero, dv] = partesRut;
+      const suma = [...numero]
+        .reverse()
+        .reduce(
+          (total, digito, indice) =>
+            total + Number(digito) * (2 + (indice % 6)),
+          0,
+        );
+      const resto = 11 - (suma % 11);
+      const dvEsperado =
+        resto === 11 ? "0" : resto === 10 ? "K" : String(resto);
+
+      if (dv !== dvEsperado) {
+        setMensaje("Revisa el dígito verificador del RUT.");
+        return;
+      }
+
+      datosPerfil = {
+        tipo_cuenta: tipoCuenta,
+        nombre_mostrar: nombreMostrar,
+        datos_entidad: {
+          razon_social: razonSocial,
+          fecha_creacion: fechaCreacion,
+          rut: { numero: Number(numero), dv },
+        },
+      };
+    }
+    setEnviando(true);
+    setMensaje("Creando tu cuenta…");
+
+    let usuario = usuarioPendiente;
+    let credencialRegistro = tokenInicial;
+
+    try {
+      if (!credencialRegistro) {
+        if (!usuario) {
+          const resultado = await createUserWithEmailAndPassword(
+            auth,
+            correo,
+            datos.get("contrasena"),
+          );
+          usuario = resultado.user;
+          setUsuarioPendiente(usuario);
+        }
+        credencialRegistro = usuario;
+      }
+
+      await registrarPerfil(credencialRegistro, {
+        ...datosPerfil,
+        correo,
+        telefono: datos.get("telefono").trim(),
+        acepta_privacidad: true,
       });
 
       setCompletado(true);
-      setMensaje("Cuenta creada correctamente. Ya puedes iniciar sesión.");
+      setMensaje(
+        tipoCuenta === "persona"
+          ? "Cuenta creada correctamente. Ya puedes iniciar sesión."
+          : "Cuenta creada correctamente. Inicia sesión y sube los documentos de tu organización para solicitar autorización para publicar.",
+      );
     } catch (error) {
       if (usuario) {
+        const respuesta = error.datos ?? {};
+        const persona = respuesta.datos_persona;
+        const entidad = respuesta.datos_entidad;
+
+        const errores = {
+          tipoCuenta: textoError(respuesta.tipo_cuenta),
+          nombres: textoError(persona?.nombres),
+          apellidos: textoError(persona?.apellidos),
+          fechaNacimiento: textoError(persona?.fecha_nacimiento),
+          rut: textoError(entidad?.rut),
+          razonSocial: textoError(entidad?.razon_social),
+          nombreMostrar:
+            tipoCuenta !== "persona"
+              ? textoError(respuesta.nombre_mostrar)
+              : "",
+          fechaCreacion: textoError(entidad?.fecha_creacion),
+          telefono: textoError(respuesta.telefono),
+          correo: textoError(respuesta.correo),
+          acepta_privacidad: textoError(respuesta.acepta_privacidad),
+        };
+
+        const detalle = textoError([
+          respuesta.detail,
+          respuesta.non_field_errors,
+          tipoCuenta === "persona" ? respuesta.nombre_mostrar : "",
+          Array.isArray(persona) ? persona : persona?.non_field_errors,
+          Array.isArray(entidad) ? entidad : entidad?.non_field_errors,
+          typeof persona === "string" ? persona : "",
+          typeof entidad === "string" ? entidad : "",
+        ]);
+
+        setErroresRegistro(errores);
         setMensaje(
-          `Firebase creó la cuenta, pero no se pudo guardar el perfil${error.status ? ` (HTTP ${error.status})` : ""}. Puedes reintentar desde aquí.`,
+          detalle ||
+            (Object.values(errores).some(Boolean)
+              ? "Revisa los campos indicados y vuelve a intentarlo."
+              : `No pudimos guardar el perfil. ${error.message}`),
         );
       } else if (error.code === "auth/email-already-in-use") {
-        setMensaje("Ese correo ya tiene una cuenta.");
+        setErroresRegistro({ correo: "Ese correo ya tiene una cuenta." });
+        setMensaje("");
       } else {
         setMensaje(
           "No pudimos crear la cuenta. Revisa los datos e inténtalo otra vez.",
@@ -67,41 +217,152 @@ export default function Registro({ onVolver }) {
   }
 
   return (
-    <main className="login-page">
+    <main className="login-page registro-pagina">
       <div className="login-container">
+        <header className="inicio-sesion__marca">
+          <span className="inicio-sesion__simbolo" aria-hidden="true">
+            <img src={marcaPersonas} alt="" />
+            <img src={marcaCentro} alt="" />
+          </span>
+          <span>Comunidades de Sabiduría</span>
+        </header>
+
         <h1>Crear una cuenta</h1>
+        <p className="registro-pagina__introduccion">
+          Únete a la comunidad y participa en actividades, talleres y redes de
+          apoyo.
+        </p>
 
         <form onSubmit={handleRegistro}>
-          <div className="form-field">
-            <label htmlFor="registro-nombres">Nombres</label>
-            <input
-              id="registro-nombres"
-              name="nombres"
-              autoComplete="given-name"
-              required
-            />
-          </div>
+          <fieldset
+            className="registro-tipos"
+            disabled={enviando || Boolean(usuarioPendiente) || completado}
+            {...atributosError("tipoCuenta")}
+          >
+            <legend>Tipo de cuenta</legend>
+            {[
+              ["persona", "Persona"],
+              ["empresa", "Empresa"],
+              ["institucion", "Institución"],
+            ].map(([valor, etiqueta]) => (
+              <label key={valor} className="registro-tipos__opcion">
+                <input
+                  type="radio"
+                  name="tipoCuenta"
+                  value={valor}
+                  checked={tipoCuenta === valor}
+                  onChange={() => setTipoCuenta(valor)}
+                />
+                {etiqueta}
+              </label>
+            ))}
+          </fieldset>
+          {mostrarError("tipoCuenta")}
 
-          <div className="form-field">
-            <label htmlFor="registro-apellidos">Apellidos</label>
-            <input
-              id="registro-apellidos"
-              name="apellidos"
-              autoComplete="family-name"
-              required
-            />
-          </div>
+          {tipoCuenta === "persona" ? (
+            <>
+              <div className="form-field">
+                <label htmlFor="registro-nombres">Nombres</label>
+                <input
+                  id="registro-nombres"
+                  name="nombres"
+                  autoComplete="given-name"
+                  required
+                  {...atributosError("nombres")}
+                />
+                {mostrarError("nombres")}
+              </div>
 
-          <div className="form-field">
-            <label htmlFor="registro-fecha">Fecha de nacimiento</label>
-            <input
-              id="registro-fecha"
-              name="fechaNacimiento"
-              type="date"
-              required
-            />
-          </div>
+              <div className="form-field">
+                <label htmlFor="registro-apellidos">Apellidos</label>
+                <input
+                  id="registro-apellidos"
+                  name="apellidos"
+                  autoComplete="family-name"
+                  required
+                  {...atributosError("apellidos")}
+                />
+                {mostrarError("apellidos")}
+              </div>
 
+              <div className="form-field">
+                <label htmlFor="registro-fecha">Fecha de nacimiento</label>
+                <input
+                  id="registro-fecha"
+                  name="fechaNacimiento"
+                  type="date"
+                  required
+                  {...atributosError("fechaNacimiento")}
+                />
+                {mostrarError("fechaNacimiento")}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="form-field">
+                <label htmlFor="registro-rut">RUT de la organización</label>
+                <input
+                  id="registro-rut"
+                  name="rut"
+                  type="text"
+                  required
+                  {...atributosError("rut")}
+                />
+                {mostrarError("rut")}
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="registro-razon-social">Razón social</label>
+                <input
+                  id="registro-razon-social"
+                  name="razonSocial"
+                  autoComplete="organization"
+                  required
+                  {...atributosError("razonSocial")}
+                />
+                {mostrarError("razonSocial")}
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="registro-nombre-visible">
+                  Nombre para mostrar
+                </label>
+                <input
+                  id="registro-nombre-visible"
+                  name="nombreMostrar"
+                  required
+                  {...atributosError("nombreMostrar")}
+                />
+                {mostrarError("nombreMostrar")}
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="registro-fecha-creacion">
+                  Fecha de creación
+                </label>
+                <input
+                  id="registro-fecha-creacion"
+                  name="fechaCreacion"
+                  type="date"
+                  required
+                  {...atributosError("fechaCreacion")}
+                />
+                {mostrarError("fechaCreacion")}
+              </div>
+            </>
+          )}
+          <div className="form-field">
+            <label htmlFor="registro-telefono">Teléfono (opcional)</label>
+            <input
+              id="registro-telefono"
+              name="telefono"
+              type="tel"
+              autoComplete="tel"
+              maxLength={20}
+              {...atributosError("telefono")}
+            />
+            {mostrarError("telefono")}
+          </div>
           <div className="form-field">
             <label htmlFor="registro-correo">Correo electrónico</label>
             <input
@@ -109,8 +370,11 @@ export default function Registro({ onVolver }) {
               name="correo"
               type="email"
               autoComplete="email"
+              defaultValue={correoInicial}
               required
+              {...atributosError("correo")}
             />
+            {mostrarError("correo")}
           </div>
 
           <div className="form-field">
@@ -122,6 +386,34 @@ export default function Registro({ onVolver }) {
               autoComplete="new-password"
               required
             />
+          </div>
+
+          <div className="form-field">
+            <label htmlFor="registro-privacidad">
+              <input
+                id="registro-privacidad"
+                name="acepta_privacidad"
+                type="checkbox"
+                required
+                onInvalid={(e) =>
+                  e.currentTarget.setCustomValidity(
+                    "Debes aceptar el aviso de privacidad.",
+                  )
+                }
+                onChange={(e) => e.currentTarget.setCustomValidity("")}
+                {...atributosError("acepta_privacidad")}
+              />
+              Acepto el aviso de privacidad
+            </label>
+            {mostrarError("acepta_privacidad")}
+            <button
+            type="button"
+            className="registro-pagina__enlace-aviso"
+            aria-haspopup="dialog"
+            onClick={() => avisoPrivacidadRef.current?.showModal()}
+          >
+            Leer el aviso de privacidad
+          </button>
           </div>
 
           <button
@@ -147,6 +439,36 @@ export default function Registro({ onVolver }) {
             Volver a iniciar sesión
           </button>
         </form>
+        <dialog
+        id="aviso-privacidad"
+        ref={avisoPrivacidadRef}
+        aria-labelledby="titulo-aviso"
+        >
+                    <header className="registro-pagina__cabecera-aviso">
+            <h2 id="titulo-aviso">Aviso de privacidad</h2>
+            <button
+              type="button"
+              className="registro-pagina__cerrar-aviso"
+              aria-label="Cerrar aviso de privacidad"
+              onClick={() => avisoPrivacidadRef.current?.close()}
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </header>
+          <div className="registro-pagina__contenido-aviso">
+            <p>
+              Usamos los datos de registro para crear tu cuenta y gestionar tu
+              acceso. Según el tipo de cuenta, pedimos datos personales o de tu
+              organización. El teléfono es opcional.
+            </p>
+            <p>
+              Si usas la búsqueda por cercanía, la ubicación del dispositivo se
+              usa para calcular distancias y no se guarda. Los documentos que
+              envían las organizaciones son privados y se usan para su revisión.
+            </p>
+            <p>Puedes solicitar que corrijamos o eliminemos tus datos.</p>
+          </div>
+        </dialog>
       </div>
     </main>
   );
