@@ -1,8 +1,11 @@
-import ilustracionGenerica from "../assets/ilustracion-comunitaria.png";
+
+import { obtenerImagenActividad } from "../utils/imagenesActividades.js";
 
 function formatearFechaCorta(inicioIso) {
   if (!inicioIso) return "Horario por confirmar";
+
   const fecha = new Date(inicioIso);
+
   if (Number.isNaN(fecha.getTime())) return inicioIso;
 
   return fecha.toLocaleDateString("es-CL", {
@@ -49,20 +52,32 @@ export default function TarjetaActividad({
   children,
 }) {
   const titulo = actividad?.titulo || "Actividad comunitaria";
-  const imagenSrc = actividad?.imagen_portada?.url || ilustracionGenerica;
+
+  const imagenSrc = obtenerImagenActividad(actividad);
+
   const categoriaNombre =
     actividad?.clasificacion?.categoria?.nombre || "Comunidad";
+
   const fechaTexto = formatearFechaCorta(actividad?.horario?.inicio);
+
   const horarioTexto = formatearHorario(
     actividad?.horario?.inicio,
     actividad?.horario?.fin,
   );
+
   const lugarTexto = actividad?.ubicacion?.comuna || "Modalidad online";
+
   const disponibles = Number(actividad?.cupos?.disponible ?? 0);
+
   const total = Number(actividad?.cupos?.total ?? 0);
-  const sinCupos = Boolean(actividad?.cupos?.sin_cupos) || disponibles <= 0;
+
+  const sinCupos =
+    Boolean(actividad?.cupos?.sin_cupos) || disponibles <= 0;
+
   const costoTexto = formatearCosto(actividad?.costo);
+
   const organizador = actividad?.creador?.nombre_mostrar || "";
+
   const tipoOrganizador =
     actividad?.creador?.tipo_cuenta === "persona"
       ? "Persona"

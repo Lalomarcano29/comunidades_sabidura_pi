@@ -1,3 +1,4 @@
+import { obtenerImagenActividad } from "./utils/imagenesActividades.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   actualizarActividad,
@@ -979,14 +980,12 @@ export default function Actividades({
           )}
 
           <article className="perfil-tarjeta">
-            {actividadDetalle?.imagen_portada?.url && (
-              <img
-                src={actividadDetalle.imagen_portada.url}
-                alt={actividadDetalle.titulo}
-                className="tarjeta-actividad-portada"
-              />
-            )}
-
+            <img
+              src={obtenerImagenActividad(actividadDetalle)}
+              alt={actividadDetalle?.titulo || "Actividad comunitaria"}
+              className="tarjeta-actividad-portada"
+            />
+  
             <div className="tarjeta-actividad-meta">
               {actividadDetalle?.clasificacion?.categoria?.nombre && (
                 <span className="badge-rol">
