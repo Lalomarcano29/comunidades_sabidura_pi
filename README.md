@@ -64,3 +64,32 @@ La plataforma contempla las siguientes funcionalidades:
 - Cancelación de inscripciones.
 - Consulta de actividades inscritas y su historial.
 - Control de disponibilidad de cupos.
+
+## Estructura del proyecto
+
+La organización principal del repositorio es la siguiente:
+
+```text
+comunidades_sabiduria_pi/
+│
+├── core/                  # Configuración principal de Django
+├── usuarios/              # Aplicación backend y lógica de usuarios
+├── frontend/              # Aplicación web desarrollada con React
+│   └── src/               # Código fuente del frontend
+│
+├── docs/                  # Documentación del proyecto
+│   ├── instalacion.md     # Instrucciones de instalación
+│   ├── configuracion.md   # Configuración del entorno y servicios
+│   ├── guia_usuario.md    # Manual de uso de la plataforma
+│   └── qa/                # Documentación y evidencias de QA existentes
+│
+├── mongo_migrations/      # Migraciones relacionadas con MongoDB
+├── firestore.rules        # Reglas de seguridad de Firestore
+├── manage.py              # Punto de entrada administrativo de Django
+├── requirements.txt       # Dependencias del backend
+├── .env.example           # Plantilla de variables de entorno
+└── README.md              # Documentación principal
+```
+
+```markdown
+**Nota:** Los archivos de configuración que contienen credenciales y datos sensibles se mantienen fuera del control de versiones.
