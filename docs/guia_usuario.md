@@ -44,3 +44,49 @@ Las opciones disponibles dependen de si el usuario ha iniciado sesión.
 - **Usuario autorizado para publicar:** además de las funcionalidades anteriores, puede acceder a la creación de actividades.
 
 La disponibilidad de determinadas acciones puede depender de los permisos y condiciones establecidos por la plataforma.
+
+## 3. Navegación y funcionalidades principales
+
+Una vez iniciada la sesión, el usuario puede acceder a las diferentes secciones de la plataforma mediante las opciones de navegación disponibles.
+
+### 3.1. Explorar actividades
+
+Esta sección permite consultar las actividades publicadas en la plataforma.
+
+El usuario puede utilizar las herramientas disponibles para facilitar la búsqueda:
+
+- Buscar actividades según sus características.
+- Aplicar filtros para encontrar actividades de interés.
+- Ordenar los resultados disponibles.
+- Consultar actividades considerando una ubicación geográfica.
+
+Cuando se utiliza la búsqueda por ubicación, la plataforma permite utilizar la ubicación GPS del dispositivo o introducir coordenadas manualmente. También se puede establecer un radio de búsqueda entre 0,5 y 100 kilómetros.
+
+### 3.2. Actividades inscritas
+
+En esta sección el usuario puede consultar las actividades en las que se encuentra inscrito.
+
+Esta funcionalidad permite mantener un seguimiento de su participación y acceder a la información de las actividades correspondientes.
+
+### 3.3. Publicar actividades
+
+La sección de publicación permite crear nuevas actividades dentro de la plataforma.
+
+Esta opción está sujeta a los permisos y condiciones establecidos para los usuarios autorizados.
+
+El formulario de creación contempla el ingreso de la información solicitada para la actividad y permite incorporar una imagen de portada de manera opcional.
+
+Antes de publicar, el usuario debe completar los campos requeridos y verificar que la información ingresada sea correcta.
+
+### 3.4. Perfil de usuario
+
+La sección de perfil permite consultar y actualizar la información personal del usuario.
+
+Entre los datos que contempla esta sección se encuentran:
+
+- Información personal.
+- Fotografía de perfil.
+- Biografía.
+- Habilidades.
+
+En el caso de las organizaciones, la plataforma contempla un proceso de verificación mediante documentación.
