@@ -7,7 +7,7 @@ import {
   obtenerCatalogoHabilidades,
   obtenerMiPerfil,
 } from "./api.js";
-import { useAuth } from "./context/AuthContext.jsx";
+import { useAuth } from "./context/useAuth.js";
 import IconoSilueta from "./components/IconoSilueta.jsx";
 
 function aTextoSeguro(valor, fallback = "") {

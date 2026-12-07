@@ -36,6 +36,19 @@ async function resolverBearer(credencial) {
   }
   throw new Error("Sesión no válida o expirada.");
 }
+export async function listarMisInscripciones(credencial) {
+  const token = await resolverBearer(credencial);
+
+  const respuesta = await fetch(urlApi("/api/inscripciones/mias/"), {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
 
 export async function iniciarSesionBackend(correo, password) {
   const respuesta = await fetch(urlApi("/api/usuarios/login/"), {

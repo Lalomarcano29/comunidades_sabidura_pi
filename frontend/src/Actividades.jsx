@@ -6,37 +6,13 @@ import {
   cancelarInscripcionActividad,
   inscribirActividad,
   listarActividades,
+  listarMisInscripciones,
   obtenerCatalogoCategorias,
+  obtenerDetalleActividad,
 } from "./api.js";
-import { useAuth } from "./context/AuthContext.jsx";
+import { useAuth } from "./context/useAuth.js";
 import TarjetaActividad from "./components/TarjetaActividad.jsx";
 import IconoSilueta from "./components/IconoSilueta.jsx";
-
-function claveInscripcionesUsuario(perfil) {
-  const ident = perfil?.id || perfil?.correo || "anonimo";
-  return `cs_inscripciones_v1_${ident}`;
-}
-
-function leerInscripcionesGuardadas(perfil) {
-  try {
-    const raw = window.localStorage.getItem(claveInscripcionesUsuario(perfil));
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
-  }
-}
-
-function guardarInscripcionesUsuario(perfil, ids) {
-  try {
-    window.localStorage.setItem(
-      claveInscripcionesUsuario(perfil),
-      JSON.stringify([...new Set(ids.map(String))]),
-    );
-  } catch {
-    // Ignora errores de almacenamiento
-  }
-}
 
 function formatearFechaHora(inicioIso, finIso) {
   if (!inicioIso) return "Horario por confirmar";
@@ -92,7 +68,9 @@ export default function Actividades({
   const [mensajeAccion, setMensajeAccion] = useState("");
   const [errorAccion, setErrorAccion] = useState(false);
   const [resultadoInscripcion, setResultadoInscripcion] = useState(null);
-  const [soloMisInscripciones, setSoloMisInscripciones] = useState(false);
+  const [soloMisInscripciones, setSoloMisInscripciones] = useState(
+    Boolean(abrirInscritasInicial),
+  );
   const [actividadEnProcesoId, setActividadEnProcesoId] = useState(null);
   const [actividadDetalleId, setActividadDetalleId] = useState(null);
   const [actividadACancelarInscripcion, setActividadACancelarInscripcion] =
@@ -107,8 +85,19 @@ export default function Actividades({
   const dialogResultadoRef = useRef(null);
   const botonCerrarResultadoRef = useRef(null);
 
-  const [inscritasIds, setInscritasIds] = useState(() =>
-    leerInscripcionesGuardadas(perfil),
+  const [inscripciones, setInscripciones] = useState([]);
+  const [cargandoInscripciones, setCargandoInscripciones] = useState(true);
+  const [errorInscripciones, setErrorInscripciones] = useState("");
+  const [horaConsultaInscripciones, setHoraConsultaInscripciones] = useState(0);
+  const consultaInscripcionesRef = useRef(0);
+  const [detalleInscripcion, setDetalleInscripcion] = useState(null);
+  const [cargandoDetalleId, setCargandoDetalleId] = useState(null);
+
+  const inscritasIds = useMemo(
+    () => inscripciones
+      .filter((inscripcion) => inscripcion.estado === "confirmada")
+      .map((inscripcion) => String(inscripcion.actividad_id)),
+    [inscripciones],
   );
 
   const [confirmandoCancelarActividadId, setConfirmandoCancelarActividadId] =
@@ -126,14 +115,6 @@ export default function Actividades({
   const [radioKm, setRadioKm] = useState("10");
   const [estadoUbicacion, setEstadoUbicacion] = useState("");
 
-  useEffect(() => {
-    setInscritasIds(leerInscripcionesGuardadas(perfil));
-  }, [perfil]);
-
-  useEffect(() => {
-    setSoloMisInscripciones(Boolean(abrirInscritasInicial));
-    setActividadDetalleId(null);
-  }, [abrirInscritasInicial]);
 
   const cerrarDialogoCancelacion = useCallback(() => {
     const dialog = dialogCancelarRef.current;
@@ -183,17 +164,6 @@ export default function Actividades({
     }
   }, [resultadoInscripcion]);
 
-  const actualizarInscritas = useCallback(
-    (updater) => {
-      setInscritasIds((prev) => {
-        const siguiente = typeof updater === "function" ? updater(prev) : updater;
-        guardarInscripcionesUsuario(perfil, siguiente);
-        return siguiente;
-      });
-    },
-    [perfil],
-  );
-
   const ejecutarConAuth = useCallback(
     async (operacion) => {
       let token = await obtenerTokenValido();
@@ -216,8 +186,58 @@ export default function Actividades({
     [obtenerTokenValido, renovarToken],
   );
 
+  const cargarMisInscripciones = useCallback(async () => {
+    const consulta = ++consultaInscripcionesRef.current;
+    setCargandoInscripciones(true);
+    setErrorInscripciones("");
+
+    try {
+      const lista = await ejecutarConAuth(listarMisInscripciones);
+      if (consulta !== consultaInscripcionesRef.current) return;
+      if (!Array.isArray(lista)) throw new Error("Respuesta de inscripciones inválida.");
+
+      setInscripciones(lista);
+      setHoraConsultaInscripciones(Date.now());
+    } catch {
+      if (consulta !== consultaInscripcionesRef.current) return;
+      setErrorInscripciones("No se pudieron cargar tus inscripciones. Inténtalo nuevamente.");
+    } finally {
+      if (consulta === consultaInscripcionesRef.current) {
+        setCargandoInscripciones(false);
+      }
+    }
+  }, [ejecutarConAuth]);
+
+  useEffect(() => {
+    let activa = true;
+    queueMicrotask(() => {
+      if (activa) void cargarMisInscripciones();
+    });
+    return () => {
+      activa = false;
+      consultaInscripcionesRef.current += 1;
+    };
+  }, [cargarMisInscripciones]);
+
+  async function abrirFichaInscripcion(id) {
+    setCargandoDetalleId(id);
+    setMensajeAccion("");
+    setErrorAccion(false);
+
+    try {
+      const detalle = await ejecutarConAuth((token) => obtenerDetalleActividad(token, id));
+      setDetalleInscripcion(detalle);
+      setActividadDetalleId(id);
+    } catch (error) {
+      setErrorAccion(true);
+      setMensajeAccion(error.message || "No se pudo abrir la ficha de actividad.");
+    } finally {
+      setCargandoDetalleId(null);
+    }
+  }
+
   const cargarDatosIniciales = useCallback(
-    async ({ usarCercania = false, comunaParam = "" } = {}) => {
+    async ({ usarCercania = false, comunaParam = "", signal } = {}) => {
       setCargando(true);
       setMensajeError("");
 
@@ -238,42 +258,58 @@ export default function Actividades({
               ),
         ]);
 
+        if (signal?.aborted) return;
+
         setCategorias(Array.isArray(listaCategorias) ? listaCategorias : []);
         setActividades(
           Array.isArray(listaActividades) ? listaActividades : [],
         );
       } catch (error) {
+        if (signal?.aborted) return;
         setMensajeError(
           error.message || "No se pudieron cargar las actividades.",
         );
       } finally {
-        setCargando(false);
+        if (!signal?.aborted) {
+          setCargando(false);
+        }
       }
     },
     [ejecutarConAuth, latitud, longitud, radioKm],
   );
 
   useEffect(() => {
-    cargarDatosIniciales({ usarCercania: false, comunaParam: "" });
+    const carga = new AbortController();
+
+    queueMicrotask(() => {
+      if (!carga.signal.aborted) {
+        void cargarDatosIniciales({ signal: carga.signal });
+      }
+    });
+
+    return () => carga.abort();
   }, [cargarDatosIniciales]);
 
   function ajustarCupoLocal(actividadId, delta) {
-    setActividades((prev) =>
-      prev.map((act) => {
-        if (String(act.id) !== String(actividadId)) return act;
-        const total = Number(act?.cupos?.total ?? 0);
-        const actual = Number(act?.cupos?.disponible ?? 0);
-        const siguienteDisponible = Math.max(0, Math.min(total, actual + delta));
-        return {
-          ...act,
-          cupos: {
-            ...act.cupos,
-            disponible: siguienteDisponible,
-            sin_cupos: siguienteDisponible <= 0,
-          },
-        };
-      }),
-    );
+    function actualizarCupo(act) {
+      if (!act || String(act.id) !== String(actividadId)) return act;
+
+      const total = Number(act.cupos?.total ?? 0);
+      const disponible = Number(act.cupos?.disponible ?? 0);
+      const siguienteDisponible = Math.max(0, Math.min(total, disponible + delta));
+
+      return {
+        ...act,
+        cupos: {
+          ...act.cupos,
+          disponible: siguienteDisponible,
+          sin_cupos: siguienteDisponible <= 0,
+        },
+      };
+    }
+
+    setActividades((prev) => prev.map(actualizarCupo));
+    setDetalleInscripcion(actualizarCupo);
   }
 
   async function manejarInscribirse(actividad) {
@@ -288,7 +324,7 @@ export default function Actividades({
       const resp = await ejecutarConAuth((tk) =>
         inscribirActividad(tk, actividad.id),
       );
-      actualizarInscritas((prev) => [...prev, String(actividad.id)]);
+      void cargarMisInscripciones();
       ajustarCupoLocal(actividad.id, -1);
 
       const tituloAct = resp?.actividad_resumen?.titulo || actividad.titulo;
@@ -325,6 +361,7 @@ export default function Actividades({
         detalleBackend.toLowerCase().includes("timeout");
 
       if (esRedOTiempoEspera) {
+        void cargarMisInscripciones();
         setResultadoInscripcion({
           tipo: "red",
           role: "alert",
@@ -339,7 +376,7 @@ export default function Actividades({
 
       if (error.status === 409) {
         if (detalleBackend.toLowerCase().includes("ya estás inscrito")) {
-          actualizarInscritas((prev) => [...prev, String(actividad.id)]);
+          void cargarMisInscripciones();
           setResultadoInscripcion({
             tipo: "ya_inscrito",
             role: "status",
@@ -395,7 +432,7 @@ export default function Actividades({
       await ejecutarConAuth((tk) =>
         cancelarInscripcionActividad(tk, actividad.id),
       );
-      actualizarInscritas((prev) => prev.filter((id) => String(id) !== idStr));
+      void cargarMisInscripciones();
       ajustarCupoLocal(actividad.id, 1);
 
       if (String(chatHabilitadoActividadId) === idStr) {
@@ -418,7 +455,7 @@ export default function Actividades({
       cerrarDialogoCancelacion();
 
       if (error?.status === 404) {
-        actualizarInscritas((prev) => prev.filter((id) => String(id) !== idStr));
+        void cargarMisInscripciones();
         setErrorAccion(true);
         setMensajeAccion(detalleBackend || "No tienes una inscripción activa");
         return;
@@ -445,6 +482,7 @@ export default function Actividades({
       await ejecutarConAuth((tk) =>
         actualizarActividad(tk, actividad.id, { estado: "cancelada" }),
       );
+      void cargarMisInscripciones();
       setActividades((prev) =>
         prev.filter((item) => String(item.id) !== String(actividad.id)),
       );
@@ -518,10 +556,6 @@ export default function Actividades({
     const aguja = busqueda.trim().toLowerCase();
 
     const filtradas = actividades.filter((act) => {
-      if (soloMisInscripciones && !inscritasIds.includes(String(act.id))) {
-        return false;
-      }
-
       const catId = String(act?.clasificacion?.categoria?.taxonomia_id || "");
       const catNombre = String(act?.clasificacion?.categoria?.nombre || "");
 
@@ -574,17 +608,29 @@ export default function Actividades({
     actividades,
     busqueda,
     categoriaSeleccionada,
-    inscritasIds,
     orden,
-    soloMisInscripciones,
   ]);
 
   const actividadDetalle = useMemo(
     () =>
       actividades.find((act) => String(act.id) === String(actividadDetalleId)) ||
-      null,
-    [actividades, actividadDetalleId],
+      (String(detalleInscripcion?.id) === actividadDetalleId ? detalleInscripcion : null),
+    [actividades, actividadDetalleId, detalleInscripcion],
   );
+
+  const proximasInscripciones = inscripciones.filter((inscripcion) =>
+    inscripcion.estado === "confirmada" &&
+    Date.parse(inscripcion.actividad_resumen?.fecha_inicio) > horaConsultaInscripciones,
+  );
+  const idsProximas = new Set(proximasInscripciones.map((inscripcion) => inscripcion.id));
+  const gruposInscripciones = [
+    { titulo: "Próximas", filas: proximasInscripciones, permiteCancelar: true },
+    {
+      titulo: "Historial",
+      filas: inscripciones.filter((inscripcion) => !idsProximas.has(inscripcion.id)),
+      permiteCancelar: false,
+    },
+  ].filter(({ filas }) => filas.length > 0);
 
   function renderBarraInferior() {
     return (
@@ -883,6 +929,19 @@ export default function Actividades({
       );
     }
 
+    if (cargandoInscripciones || errorInscripciones) {
+      return (
+        <div className="form-acciones" style={{ marginTop: "12px" }}>
+          <span role="status">{errorInscripciones || "Consultando tu inscripción…"}</span>
+          {errorInscripciones && (
+            <button type="button" className="btn-secondary" onClick={cargarMisInscripciones}>
+              Reintentar
+            </button>
+          )}
+        </div>
+      );
+    }
+
     if (yaInscrito) {
       return (
         <div className="form-acciones" style={{ marginTop: "12px" }}>
@@ -1128,57 +1187,80 @@ export default function Actividades({
         )}
 
         {soloMisInscripciones ? (
-          cargando ? (
-            <section className="perfil-tarjeta">
-              <p className="tarjeta-subtitulo">Cargando tus inscripciones…</p>
+          cargandoInscripciones ? (
+            <section className="perfil-tarjeta" aria-busy="true">
+              <p className="tarjeta-subtitulo" role="status">Cargando tus inscripciones…</p>
             </section>
-          ) : actividadesFiltradas.length === 0 ? (
+          ) : errorInscripciones ? (
+            <section className="perfil-tarjeta">
+              <p className="perfil-alerta-error" role="alert">{errorInscripciones}</p>
+              <button type="button" className="btn-secondary" onClick={cargarMisInscripciones}>
+                Reintentar
+              </button>
+            </section>
+          ) : inscripciones.length === 0 ? (
             <section className="perfil-tarjeta">
               <h2 className="tarjeta-titulo">Aún no tienes inscripciones</h2>
               <p className="tarjeta-subtitulo">
                 Explora el catálogo e inscríbete en alguna actividad disponible.
               </p>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => setSoloMisInscripciones(false)}
-              >
+              <button type="button" className="btn-secondary" onClick={() => setSoloMisInscripciones(false)}>
                 Ver catálogo
               </button>
             </section>
           ) : (
-            <div className="catalogo-grid">
-              {actividadesFiltradas.map((act) => (
-                <article
-                  key={act.id}
-                  className="perfil-tarjeta inscripcion-resumen-card"
-                >
-                  <div className="inscripcion-resumen-top">
-                    <div>
-                      <span className="badge-rol">Inscripción confirmada</span>
-                      <h2 className="tarjeta-titulo" style={{ marginTop: "4px" }}>
-                        {act.titulo}
-                      </h2>
-                    </div>
-                    <button
-                      type="button"
-                      className="perfil-btn-mini"
-                      onClick={() => setActividadDetalleId(String(act.id))}
-                    >
-                      Ver ficha
-                    </button>
+            <div className="perfil-bloque-stack">
+              {gruposInscripciones.map(({ titulo, filas, permiteCancelar }) => (
+                <section key={titulo}>
+                  <h2 className="tarjeta-titulo">{titulo}</h2>
+                  <div className="catalogo-grid">
+                    {filas.map((inscripcion) => {
+                      const id = String(inscripcion.actividad_id);
+                      const resumen = inscripcion.actividad_resumen;
+                      const tituloActividad = resumen?.titulo || "Actividad comunitaria";
+                      const detalleCargando = cargandoDetalleId === id;
+
+                      return (
+                        <article key={inscripcion.id} className="perfil-tarjeta inscripcion-resumen-card">
+                          <div className="inscripcion-resumen-top">
+                            <div>
+                              <span className="badge-rol">
+                                {inscripcion.estado === "confirmada" ? "Inscripción confirmada" : "Inscripción cancelada"}
+                              </span>
+                              <h3 className="tarjeta-titulo" style={{ marginTop: "4px" }}>{tituloActividad}</h3>
+                            </div>
+                            <button
+                              type="button"
+                              className="perfil-btn-mini"
+                              disabled={cargandoDetalleId !== null}
+                              onClick={() => abrirFichaInscripcion(id)}
+                            >
+                              {detalleCargando ? "Abriendo…" : "Ver ficha"}
+                            </button>
+                          </div>
+                          <p className="tarjeta-subtitulo" style={{ margin: 0 }}>
+                            {formatearFechaHora(resumen?.fecha_inicio)} · {resumen?.comuna || "Modalidad online"}
+                          </p>
+                          {permiteCancelar && (
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              disabled={Boolean(actividadEnProcesoId)}
+                              onClick={(e) => {
+                                disparadorCancelarRef.current = e.currentTarget;
+                                setMensajeAccion("");
+                                setErrorAccion(false);
+                                setActividadACancelarInscripcion({ id, titulo: tituloActividad });
+                              }}
+                            >
+                              Cancelar inscripción
+                            </button>
+                          )}
+                        </article>
+                      );
+                    })}
                   </div>
-
-                  <p className="tarjeta-subtitulo" style={{ margin: 0 }}>
-                    {formatearFechaHora(
-                      act?.horario?.inicio,
-                      act?.horario?.fin,
-                    )}{" "}
-                    · {act?.ubicacion?.comuna || "Modalidad online"}
-                  </p>
-
-                  {renderControlesInscripcion(act)}
-                </article>
+                </section>
               ))}
             </div>
           )

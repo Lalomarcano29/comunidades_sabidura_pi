@@ -3,10 +3,8 @@ import "./App.css";
 import ilustracionComunitaria from "./assets/ilustracion-comunitaria.png";
 import marcaPersonas from "./assets/marca-personas.svg";
 import marcaCentro from "./assets/marca-centro.svg";
-import { obtenerMiPerfil, solicitarRecuperacionClave } from "./api.js";
-import { signInWithEmailAndPassword } from "firebase/auth";
-import { auth } from "./firebase.js";
-import { useAuth } from "./context/AuthContext.jsx";
+import { iniciarSesionBackend, solicitarRecuperacionClave } from "./api.js";
+import { useAuth } from "./context/useAuth.js";
 import Registro from "./Registro.jsx";
 import Perfil from "./Perfil.jsx";
 import Actividades from "./Actividades.jsx";
@@ -16,6 +14,7 @@ function App() {
   const {
     perfil,
     estaAutenticado,
+    avisoSesion,
     guardarSesion,
     actualizarPerfilLocal,
     cerrarSesion,
@@ -23,10 +22,12 @@ function App() {
 
   const [correo, setCorreo] = useState("");
   const [contrasena, setContrasena] = useState("");
-  const [recordarme, setRecordarme] = useState(true);
+  const [recordarme, setRecordarme] = useState(() => sessionStorage.getItem("cs_recordarme") !== "false",);
   const [mostrarContrasena, setMostrarContrasena] = useState(false);
   const [mensaje, setMensaje] = useState("");
   const [esError, setEsError] = useState(false);
+  const mensajeLogin = mensaje || avisoSesion;
+  const errorLogin = mensaje ? esError : Boolean(avisoSesion);
   const [cargando, setCargando] = useState(false);
   const [mostrarRegistro, setMostrarRegistro] = useState(false);
   const [tokenRegistroPendiente, setTokenRegistroPendiente] = useState(null);
@@ -47,10 +48,15 @@ function App() {
   const [abrirInscritasAlEntrar, setAbrirInscritasAlEntrar] = useState(false);
   const [avisoActividad, setAvisoActividad] = useState("");
 
+  useEffect(() => {
+  sessionStorage.setItem("cs_recordarme", String(recordarme));
+}, [recordarme]);
+
   const handleSubmitLogin = async (e) => {
     e.preventDefault();
     setMensaje("");
     setEsError(false);
+    setTokenRegistroPendiente(null);
 
     const email = correo.trim();
     if (!email || !contrasena) {
@@ -63,23 +69,8 @@ function App() {
     setMensaje("Iniciando sesión…");
 
     try {
-      const resultado = await signInWithEmailAndPassword(
-        auth,
-        email,
-        contrasena,
-      );
-
-      const perfilUsuario = await obtenerMiPerfil(resultado.user);
-      const idToken = await resultado.user.getIdToken();
-
-      guardarSesion(
-        {
-          id_token: idToken,
-          perfil: perfilUsuario,
-          expires_in: 3600,
-        },
-        recordarme,
-      );
+      const sesion = await iniciarSesionBackend(email, contrasena);
+      guardarSesion(sesion, recordarme);
       setContrasena("");
       setMensaje("");
       setAvisoActividad("");
@@ -190,6 +181,7 @@ function App() {
 
     return (
       <Actividades
+        key={perfil.id || perfil.correo}
         perfil={perfil}
         avisoExterno={avisoActividad}
         abrirInscritasInicial={abrirInscritasAlEntrar}
@@ -338,13 +330,13 @@ function App() {
                 </button>
               </div>
 
-              {mensaje && (
+              {mensajeLogin && (
                 <p
                   className="form-message"
-                  role={esError ? "alert" : "status"}
-                  style={esError ? { color: "#8a2630" } : undefined}
+                  role={errorLogin ? "alert" : "status"}
+                  style={errorLogin ? { color: "#8a2630" } : undefined}
                 >
-                  {mensaje}
+                  {mensajeLogin}
                 </p>
               )}
 
