@@ -9,6 +9,7 @@ from django.db.models import Q
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, inline_serializer
 from firebase_admin import auth as fb_auth
+from firebase_admin.exceptions import FirebaseError
 from pymongo.errors import DuplicateKeyError
 from rest_framework import serializers, status
 from rest_framework.parsers import FormParser, MultiPartParser
@@ -16,6 +17,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
+from rest_framework.exceptions import Throttled
 
 from .authentication import FirebaseTokenSinPerfil
 from .geo import distancia_aproximada_km
@@ -35,10 +37,12 @@ from .models import (
     Ubicacion,
     Usuario,
     VerificacionPublicador,
+    Inscripcion,
 )
-from .permissions import PuedePublicarActividad
+from .permissions import PuedePublicarActividad, EsPersonaFisica
 from .serializers import (
     ActividadSerializer,
+    ActividadUpdateSerializer,
     HabilidadesUpdateSerializer,
     LoginSerializer,
     PerfilConsultaSerializer,
@@ -49,6 +53,7 @@ from .serializers import (
     SolicitudVerificacionPersonaSerializer,
     TaxonomiaCatalogoSerializer,
     TaxonomiaFiltroSerializer,
+    MiInscripcionSerializer,
 )
 from .services import (
     ActividadNoDisponible,
@@ -60,6 +65,8 @@ from .services import (
     ServicioAutenticacionNoDisponible,
     SinCupos,
     YaInscrito,
+    agregar_miembro_chat,
+    procesar_cancelacion_actividad,
     _firebase_app,
     cancelar_inscripcion,
     enviar_correo_recuperacion,
@@ -68,8 +75,9 @@ from .services import (
     sincronizar_sala_chat_actividad,
     subir_documento,
     subir_imagen,
+    _coleccion_actividades,
 )
-from .validators import limpiar_espacios
+from .validators import limpiar_espacios, normalizar_comuna
 
 logger = logging.getLogger(__name__)
 
@@ -90,14 +98,26 @@ def respuestas_http(especificas=None):
 
 
 def guardar_usuario_o_responder(
-    usuario: Usuario, status_code: int = status.HTTP_200_OK, mensaje: str | None = None
+    usuario: Usuario, status_code: int = status.HTTP_200_OK, mensaje: str | None = None, es_registro: bool = False
 ) -> Response:
     try:
         usuario.save()
     except DjangoValidationError as exc:
+        # ROLLBACK: Falla por reglas de negocio (ej. menor de edad)
+        if es_registro:
+            try:
+                fb_auth.delete_user(usuario.firebase_uid, app=_firebase_app())
+            except Exception:
+                pass
         detalle = exc.message_dict if hasattr(exc, "message_dict") else {"detail": exc.messages}
         return Response(detalle, status=status.HTTP_400_BAD_REQUEST)
     except (IntegrityError, DuplicateKeyError):
+        # ROLLBACK: Falla por teléfono o RUT duplicado
+        if es_registro:
+            try:
+                fb_auth.delete_user(usuario.firebase_uid, app=_firebase_app())
+            except Exception:
+                pass
         return Response(
             {"detail": "El correo o el teléfono ya está asociado a otra cuenta."},
             status=status.HTTP_409_CONFLICT,
@@ -170,12 +190,12 @@ class LoginView(APIView):
         summary="Iniciar sesión",
         description=(
             "Verifica correo y contraseña con Firebase Auth. Si son correctos y la cuenta está activa, "
-            "devuelve el ID token, refresh token y el perfil. Ante cualquier fallo responde un mensaje genérico."
+            "devuelve el ID token, refresh token, custom token y el perfil. Ante cualquier fallo responde un mensaje genérico."
         ),
         request=LoginSerializer,
         auth=[],
         responses={
-            200: OpenApiResponse(description="200 OK: sesión autenticada (id_token, perfil, etc.)."),
+            200: OpenApiResponse(description="200 OK: sesión autenticada (id_token, firebase_custom_token, perfil, etc.)."),
             400: OpenApiResponse(description="400 Bad Request: campos vacíos o correo inválido."),
             401: OpenApiResponse(description="401 Unauthorized: fallo genérico (no revela si el correo existe)."),
             403: OpenApiResponse(description="403 Forbidden: credenciales válidas pero registro incompleto."),
@@ -218,12 +238,27 @@ class LoginView(APIView):
         if not usuario.is_active:
             return Response({"detail": MENSAJE_LOGIN_FALLIDO}, status=status.HTTP_401_UNAUTHORIZED)
 
+        # Generar Custom Token inyectando el rol (útil para reglas de Firestore)
+        try:
+            custom_token = fb_auth.create_custom_token(
+                usuario.firebase_uid,
+                {"rol": usuario.rol},
+                app=_firebase_app(),
+            )
+        except (FirebaseError, ValueError) as exc:
+            logger.error("Error generando custom token para UID %s: %s", usuario.firebase_uid, exc)
+            return Response(
+                {"detail": "El servicio de inicio de sesión no está disponible. Inténtalo más tarde."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
         return Response(
             {
                 "token_type": "Bearer",
                 "id_token": datos["idToken"],
                 "refresh_token": datos.get("refreshToken", ""),
                 "expires_in": int(datos.get("expiresIn", 3600)),
+                "firebase_custom_token": custom_token.decode("utf-8"),
                 "perfil": PerfilConsultaSerializer(usuario).data,
             },
             status=status.HTTP_200_OK,
@@ -236,13 +271,13 @@ class RegistroUsuarioView(APIView):
 
     @extend_schema(
         summary="Registrar nuevo perfil",
-        description="Crea un perfil de Persona, Empresa o Institución asociado al token de Firebase.",
+        description="Crea un perfil asociado al token de Firebase. Realiza rollback si falla la validación en Django.",
         request=RegistroUsuarioSerializer,
         responses=respuestas_http({
             201: PerfilConsultaSerializer,
             400: OpenApiResponse(description="400 Bad Request: JSON mal formado o campos obligatorios faltantes."),
             409: OpenApiResponse(description="409 Conflict: Ya existe un perfil registrado para este usuario."),
-            422: OpenApiResponse(description="422 Unprocessable Content: Falla en validación de datos de persona/entidad o correo."),
+            422: OpenApiResponse(description="422 Unprocessable Content: Falla en validación de datos."),
         }),
     )
     def post(self, request):
@@ -254,12 +289,23 @@ class RegistroUsuarioView(APIView):
             return Response({"detail": "Ya existe un perfil registrado para este usuario."}, status=status.HTTP_409_CONFLICT)
 
         serializer = RegistroUsuarioSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+        if not serializer.is_valid():
+            # ROLLBACK: Falla serializador
+            try:
+                fb_auth.delete_user(identidad.firebase_uid, app=_firebase_app())
+            except Exception:
+                pass
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
         data = serializer.validated_data
 
-        correo = (getattr(identidad, "correo", "") or request.data.get("correo") or "").strip().lower()
+        correo = getattr(identidad, "correo", "").strip().lower()
         if not correo:
-            return Response({"correo": ["No se pudo obtener un correo válido desde el token."]}, status=status.HTTP_400_BAD_REQUEST)
+            try:
+                fb_auth.delete_user(identidad.firebase_uid, app=_firebase_app())
+            except Exception:
+                pass
+            return Response({"correo": ["No se pudo obtener un correo válido desde el token de autenticación."]}, status=status.HTTP_400_BAD_REQUEST)
 
         datos_persona, datos_entidad = construir_submodelos_registro(data)
         usuario = Usuario(
@@ -271,8 +317,11 @@ class RegistroUsuarioView(APIView):
             telefono=data.get("telefono", ""),
             datos_persona=datos_persona,
             datos_entidad=datos_entidad,
+            privacidad_aceptada_en=timezone.now(),
         )
-        return guardar_usuario_o_responder(usuario, status_code=status.HTTP_201_CREATED)
+        
+        # Guardamos pasando es_registro=True para activar el rollback interno si Django falla
+        return guardar_usuario_o_responder(usuario, status_code=status.HTTP_201_CREATED, es_registro=True)
 
 
 class CerrarSesionView(APIView):
@@ -545,6 +594,7 @@ def crear_actividad_desde_datos(usuario: Usuario, data: dict) -> Actividad:
 
     actividad.save()
     sincronizar_sala_chat_actividad(actividad)
+    agregar_miembro_chat(actividad.pk, usuario.firebase_uid)
     return actividad
 
 
@@ -563,14 +613,16 @@ class ActividadListCreateView(APIView):
         }),
     )
     def get(self, request):
-        actividades = Actividad.objects.filter(
-            estado=Actividad.Estado.PUBLICADA,
-            horario__inicio__gt=timezone.now(),
-        ).order_by("horario__inicio")
+        filtros = {
+            "estado": Actividad.Estado.PUBLICADA,
+            "horario__inicio__gt": timezone.now()
+        }
 
-        comuna = limpiar_espacios(request.query_params.get("comuna", ""))
+        comuna = normalizar_comuna(request.query_params.get("comuna", ""))
         if comuna:
-            actividades = [a for a in actividades if _misma_comuna(a, comuna)]
+            filtros["ubicacion__comuna"] = comuna
+
+        actividades = Actividad.objects.filter(**filtros).order_by("horario__inicio")
 
         serializer = ActividadSerializer(actividades, many=True, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -775,8 +827,8 @@ class ActividadDetalleView(APIView):
     @extend_schema(
         summary="Obtener detalle de actividad por ID",
         description=(
-            "Retorna descripción íntegra, categoría, fecha/horario, duración en minutos, "
-            "cupos (total y disponibles), costo y datos del creador."
+            "Retorna descripción íntegra, categoría, fecha/horario, "
+            "duración en minutos, cupos (total y disponibles), costo y datos del creador."
         ),
         responses=respuestas_http({
             200: ActividadSerializer,
@@ -787,20 +839,113 @@ class ActividadDetalleView(APIView):
         try:
             oid = ObjectId(str(actividad_id))
         except (InvalidId, TypeError):
-            return Response({"detail": "Actividad no encontrada."}, status=status.HTTP_404_NOT_FOUND)
+            # Se quitó el punto para cumplir literalmente la HU-017 CA 3
+            return Response({"detail": "Actividad no encontrada"}, status=status.HTTP_404_NOT_FOUND)
 
-        actividad = Actividad.objects.filter(
-            Q(pk=oid)
-            & (
-                Q(estado=Actividad.Estado.PUBLICADA)
-                | Q(creador__usuario_id=request.user.pk)
+        # Se eliminó .select_related("creador") porque creador es un campo embebido en MongoDB
+        actividad = (
+            Actividad.objects.filter(
+                Q(pk=oid)
+                & (Q(estado=Actividad.Estado.PUBLICADA) | Q(creador__usuario_id=request.user.pk))
             )
-        ).first()
-
+            .first()
+        )
         if not actividad:
-            return Response({"detail": "Actividad no encontrada."}, status=status.HTTP_404_NOT_FOUND)
+            return Response({"detail": "Actividad no encontrada"}, status=status.HTTP_404_NOT_FOUND)
 
-        return Response(ActividadSerializer(actividad, context={"request": request}).data, status=status.HTTP_200_OK)
+        return Response(
+            ActividadSerializer(actividad, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )
+
+    @extend_schema(
+        summary="Editar o cancelar actividad",
+        description=(
+            "Actualiza parcialmente los datos de la actividad (título, descripción, horario) "
+            "o cambia su estado a cancelada. Solo el creador puede realizar esta acción."
+        ),
+        request=ActividadUpdateSerializer,
+        responses=respuestas_http({
+            200: ActividadSerializer,
+            400: OpenApiResponse(
+                description="400 Bad Request: Datos inválidos o la actividad ya está cancelada."
+            ),
+            404: OpenApiResponse(
+                description="404 Not Found: Actividad no encontrada o no te pertenece."
+            ),
+        }),
+    )
+    def patch(self, request, actividad_id):
+        try:
+            oid = ObjectId(str(actividad_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "ID de actividad inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
+        actividad = Actividad.objects.filter(pk=oid, creador__usuario_id=request.user.pk).first()
+        if not actividad:
+            return Response(
+                {"detail": "Actividad no encontrada o no tienes permiso para editarla."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if actividad.estado == Actividad.Estado.CANCELADA:
+            return Response(
+                {"detail": "No se puede modificar una actividad que ya ha sido cancelada."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Se quitó "actividad" como primer parámetro ya que es un serializers.Serializer normal, no un ModelSerializer
+        serializer = ActividadUpdateSerializer(
+            data=request.data,
+            partial=True,
+        )
+        serializer.is_valid(raise_exception=True)
+        datos = serializer.validated_data
+
+        if not datos:
+            return Response(
+                ActividadSerializer(actividad, context={"request": request}).data,
+                status=status.HTTP_200_OK,
+            )
+
+        sincronizar_chat = False
+        se_cancela = False
+
+        if "titulo" in datos:
+            actividad.titulo = datos["titulo"]
+            sincronizar_chat = True
+
+        if "descripcion" in datos:
+            actividad.descripcion = datos["descripcion"]
+
+        horario = datos.get("horario")
+        if isinstance(horario, dict):
+            if "inicio" in horario:
+                actividad.horario.inicio = horario["inicio"]
+            if "fin" in horario:
+                actividad.horario.fin = horario["fin"]
+
+        if datos.get("estado") == Actividad.Estado.CANCELADA:
+            actividad.estado = Actividad.Estado.CANCELADA
+            sincronizar_chat = True
+            se_cancela = True
+
+        try:
+            actividad.save()
+        except DjangoValidationError as exc:
+            detalle = exc.message_dict if hasattr(exc, "message_dict") else {"detail": exc.messages}
+            return Response(detalle, status=status.HTTP_400_BAD_REQUEST)
+
+        if sincronizar_chat:
+            sincronizar_sala_chat_actividad(actividad)
+        if se_cancela:
+            procesar_cancelacion_actividad(actividad.pk)
+
+        return Response(
+            ActividadSerializer(actividad, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )
+
 
 
 def _obtener_ip_cliente(request) -> str | None:
@@ -811,13 +956,13 @@ def _obtener_ip_cliente(request) -> str | None:
 
 
 class ActividadInscripcionView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, EsPersonaFisica]
 
     @extend_schema(
         summary="Inscribirse a una actividad",
         description=(
             "Registra o reactiva la inscripción del usuario autenticado en una actividad publicada "
-            "descontando atómicamente 1 cupo en MongoDB Atlas."
+            "descontando atómicamente 1 cupo en MongoDB Atlas. Las organizaciones no pueden inscribirse."
         ),
         request=None,
         responses=respuestas_http({
@@ -914,7 +1059,7 @@ class ActividadesCercanasView(APIView):
 
     @extend_schema(
         summary="Buscar actividades por proximidad (GPS)",
-        description="Recibe coordenadas del dispositivo sin almacenarlas y devuelve actividades cercanas en km enteros.",
+        description="Recibe coordenadas del dispositivo sin almacenarlas y devuelve actividades cercanas en km enteros usando $geoNear.",
         request=ProximidadSerializer,
         responses=respuestas_http({
             200: ActividadSerializer(many=True),
@@ -925,30 +1070,62 @@ class ActividadesCercanasView(APIView):
         serializer = ProximidadSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         datos = serializer.validated_data
+        
         lat, lng, radio = datos["latitud"], datos["longitud"], datos["radio_km"]
-        comuna = limpiar_espacios(datos.get("comuna", ""))
+        comuna = normalizar_comuna(datos.get("comuna", ""))
 
-        candidatas = Actividad.objects.filter(
-            estado=Actividad.Estado.PUBLICADA,
-            horario__inicio__gt=timezone.now(),
-        )
+        # Filtros nativos para MongoDB
+        query_match = {
+            "estado": Actividad.Estado.PUBLICADA.value,
+            "horario.inicio": {"$gt": timezone.now()}
+        }
+        if comuna:
+            query_match["ubicacion.comuna"] = comuna
+
+        # Pipeline de agregación: filtro, cálculo de distancia esférica y ordenamiento
+        pipeline = [
+            {
+                "$geoNear": {
+                    "near": {"type": "Point", "coordinates": [lng, lat]},
+                    "distanceField": "distancia_mts",
+                    "maxDistance": radio * 1000,
+                    "spherical": True,
+                    "query": query_match
+                }
+            },
+            {
+                "$project": {
+                    "_id": 1,
+                    "distancia_mts": 1
+                }
+            }
+        ]
+
+        # 1. Ejecutar consulta nativa
+        resultados_raw = list(_coleccion_actividades().aggregate(pipeline))
+
+        # 2. Extraer IDs ordenados y mapear la distancia redondeada
+        orden_ids = [res["_id"] for res in resultados_raw]
+        mapa_distancias = {
+            res["_id"]: int(round(res["distancia_mts"] / 1000)) 
+            for res in resultados_raw
+        }
+
+        # 3. Hidratar los modelos con Django ORM
+        actividades_db = Actividad.objects.filter(pk__in=orden_ids)
+        actividades_dict = {act.pk: act for act in actividades_db}
+
+        # 4. Reconstruir la lista respetando el orden de $geoNear
         encontradas = []
-        for actividad in candidatas:
-            ubic = actividad.ubicacion
-            if not ubic or not ubic.geo_exacta or not ubic.geo_exacta.coordinates:
-                continue
-            if comuna and not _misma_comuna(actividad, comuna):
-                continue
-            a_lng, a_lat = ubic.geo_exacta.coordinates
-            km = distancia_aproximada_km(lat, lng, a_lat, a_lng)
-            if km <= radio:
-                encontradas.append((km, actividad))
+        for oid in orden_ids:
+            if oid in actividades_dict:
+                encontradas.append((mapa_distancias[oid], actividades_dict[oid]))
 
-        encontradas.sort(key=lambda par: (par[0], par[1].horario.inicio))
-
+        # 5. Serializar y adjuntar distancia pre-calculada
         resultado = ActividadSerializer(
-            [a for _, a in encontradas], many=True, context={"request": request}
+            [act for _, act in encontradas], many=True, context={"request": request}
         ).data
+        
         for item, (km, _) in zip(resultado, encontradas):
             item["distancia_aprox_km"] = km
 
@@ -961,6 +1138,14 @@ class RecuperarPasswordView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
     throttle_classes = [LoginRateThrottle]
+
+    def handle_exception(self, exc):
+        if isinstance(exc, Throttled):
+            return Response(
+                {"detail": "Demasiados intentos."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        return super().handle_exception(exc)
 
     @extend_schema(
         summary="Solicitar recuperación de contraseña",
@@ -985,3 +1170,171 @@ class RecuperarPasswordView(APIView):
             {"detail": "Si el correo está registrado, en breve recibirás instrucciones para restablecer tu contraseña."},
             status=status.HTTP_200_OK,
         )
+
+
+class RenovarSesionView(APIView):
+    authentication_classes = []  # No requiere token Bearer en el header
+    permission_classes = [AllowAny]
+    throttle_classes = [LoginRateThrottle]
+
+    @extend_schema(
+        summary="Renovar sesión",
+        description="Recibe el refresh_token de Firebase, valida que la cuenta siga activa en nuestra base de datos, y devuelve nuevos tokens.",
+        request=inline_serializer(
+            name="RefreshRequest",
+            fields={"refresh_token": serializers.CharField(required=True)}
+        ),
+        responses=respuestas_http({
+            200: OpenApiResponse(description="200 OK: Sesión renovada con nuevos tokens y perfil actualizado."),
+            400: OpenApiResponse(description="400 Bad Request: Falta el refresh_token."),
+            401: OpenApiResponse(description="401 Unauthorized: El refresh_token es inválido, expirado, o la cuenta fue desactivada."),
+            403: OpenApiResponse(description="403 Forbidden: El usuario existe en Firebase pero no tiene perfil en MongoDB."),
+        }),
+    )
+    def post(self, request):
+        refresh_token = request.data.get("refresh_token")
+        if not refresh_token:
+            return Response({"detail": "Se requiere el refresh_token."}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            from .services import renovar_sesion_firebase, TokenFirebaseInvalido, ServicioAutenticacionNoDisponible
+            datos = renovar_sesion_firebase(refresh_token)
+        except TokenFirebaseInvalido:
+            return Response({"detail": "Tu sesión ha expirado o es inválida. Vuelve a iniciar sesión."}, status=status.HTTP_401_UNAUTHORIZED)
+        except ServicioAutenticacionNoDisponible:
+            return Response({"detail": "El servicio no está disponible temporalmente."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+        usuario = Usuario.objects.filter(firebase_uid=datos["user_id"]).first()
+
+        if usuario is None:
+            return Response({"detail": "Perfil no registrado en el sistema."}, status=status.HTTP_403_FORBIDDEN)
+        
+        # Validar si un admin desactivó la cuenta mientras el usuario tenía sesión abierta
+        if not usuario.is_active:
+            return Response({"detail": "Esta cuenta se encuentra desactivada o suspendida."}, status=status.HTTP_401_UNAUTHORIZED)
+
+        return Response(
+            {
+                "token_type": "Bearer",
+                "id_token": datos["id_token"],
+                "refresh_token": datos.get("refresh_token", ""),
+                "expires_in": int(datos.get("expires_in", 3600)),
+                "perfil": PerfilConsultaSerializer(usuario).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class ModerarMensajeChatView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Ocultar mensaje del chat",
+        description="Marca un mensaje como oculto (oculto: true) en Firestore. Solo disponible para el organizador de la actividad o un administrador.",
+        request=None,
+        responses=respuestas_http({
+            200: OpenApiResponse(description="200 OK: Mensaje oculto exitosamente."),
+            403: OpenApiResponse(description="403 Forbidden: No tienes permiso para moderar esta sala."),
+            404: OpenApiResponse(description="404 Not Found: Actividad no encontrada o el mensaje no existe en Firestore."),
+        }),
+    )
+    def post(self, request, actividad_id, mensaje_id):
+        try:
+            oid = ObjectId(str(actividad_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "ID de actividad inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
+        actividad = Actividad.objects.filter(pk=oid).first()
+        if not actividad:
+            return Response({"detail": "Actividad no encontrada."}, status=status.HTTP_404_NOT_FOUND)
+
+        es_organizador = actividad.creador.usuario_id == request.user.pk
+        if not (es_organizador or request.user.es_admin):
+            return Response({"detail": "No tienes permiso para moderar esta sala de chat."}, status=status.HTTP_403_FORBIDDEN)
+
+        from .services import moderar_chat
+        # moderar_chat actualiza el documento agregando {oculto: True, moderado_por: admin_id}
+        exito = moderar_chat(actividad.pk, str(mensaje_id), request.user.pk)
+        
+        if not exito:
+            return Response({"detail": "El mensaje no existe en Firestore."}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response({"detail": "Mensaje ocultado exitosamente."}, status=status.HTTP_200_OK)
+
+
+class MisInscripcionesView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Consultar mis inscripciones",
+        description=(
+            "Devuelve **exclusivamente** las inscripciones del usuario autenticado extraído del token. "
+            "Por reglas de seguridad, este endpoint no acepta ni procesa ningún ID de usuario por parámetro, "
+            "garantizando que un usuario no pueda ver las inscripciones de otro.\n\n"
+            "**Orden de resultados:** Agrupa primero las confirmadas y futuras, y luego el resto. "
+            "El parámetro `ascendente` controla la dirección cronológica dentro de estos grupos."
+        ),
+        parameters=[
+            OpenApiParameter(
+                name="estado",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                enum=[Inscripcion.Estado.CONFIRMADA, Inscripcion.Estado.CANCELADA],
+                description="Filtra por estado de inscripción ('confirmada' o 'cancelada').",
+            ),
+            OpenApiParameter(
+                name="ascendente",
+                type=bool,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                default=True,
+                description="Si es true (por defecto), las futuras se ordenan ascendente y las pasadas descendente. Si es false, se invierte.",
+            ),
+        ],
+        responses=respuestas_http({
+            200: MiInscripcionSerializer(many=True),
+            400: OpenApiResponse(description="400 Bad Request: Parámetro 'estado' inválido."),
+        }),
+    )
+    def get(self, request):
+        estado_param = (request.query_params.get("estado") or "").strip().lower()
+        # Capturamos el parámetro booleano, por defecto True
+        ascendente_param = request.query_params.get("ascendente", "true").strip().lower() == "true"
+        estados_validos = {Inscripcion.Estado.CONFIRMADA, Inscripcion.Estado.CANCELADA}
+
+        if estado_param and estado_param not in estados_validos:
+            return Response(
+                {"estado": ["Valor inválido. Use 'confirmada' o 'cancelada'."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        filtros = {"usuario": request.user}
+        if estado_param:
+            filtros["estado"] = estado_param
+
+        inscripciones = list(Inscripcion.objects.filter(**filtros))
+        ahora = timezone.now()
+
+        def _fecha_inicio(insc):
+            resumen = getattr(insc, "actividad_resumen", None)
+            fecha = getattr(resumen, "fecha_inicio", None)
+            return fecha or insc.fecha_inscripcion
+
+        confirmadas_futuras = [
+            insc
+            for insc in inscripciones
+            if insc.estado == Inscripcion.Estado.CONFIRMADA and _fecha_inicio(insc) > ahora
+        ]
+        resto = [
+            insc
+            for insc in inscripciones
+            if not (insc.estado == Inscripcion.Estado.CONFIRMADA and _fecha_inicio(insc) > ahora)
+        ]
+
+        confirmadas_futuras.sort(key=lambda insc: _fecha_inicio(insc), reverse=not ascendente_param)
+        resto.sort(key=lambda insc: _fecha_inicio(insc), reverse=ascendente_param)
+
+        ordenadas = confirmadas_futuras + resto
+        datos = MiInscripcionSerializer(ordenadas, many=True).data
+        return Response(datos, status=status.HTTP_200_OK)

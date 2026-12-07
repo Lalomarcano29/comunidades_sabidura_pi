@@ -136,3 +136,10 @@ def validar_rut_partes(numero: int, dv: str | int) -> str:
     rut_armado = f"{numero}-{dv_limpio}"
     validar_rut(rut_armado)
     return rut_armado
+
+
+def normalizar_comuna(valor) -> str:
+    """Limpia espacios extra y convierte todo a minúsculas."""
+    if not valor or not isinstance(valor, str):
+        return ""
+    return limpiar_espacios(valor).lower()

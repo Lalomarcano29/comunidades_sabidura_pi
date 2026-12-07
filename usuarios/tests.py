@@ -1,3 +1,965 @@
-from django.test import TestCase
+import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import date, timedelta
+import os
+import unittest
+from unittest.mock import patch, MagicMock
+import time
+from django.test import TransactionTestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+from django.core.cache import cache
+from rest_framework import status
+from rest_framework.test import APIClient
 
-# Create your tests here.
+from usuarios.authentication import IdentidadFirebase
+from usuarios.models import (
+    Actividad,
+    Clasificacion,
+    Costo,
+    Creador,
+    Cupos,
+    DatosEntidad,
+    DatosPersona,
+    Horario,
+    Inscripcion,
+    TaxonomiaRef,
+    Usuario,
+    Taxonomia,
+    Ubicacion,
+    PuntoGeoJSON,
+)
+from usuarios.services import (
+    InscripcionNoEncontrada,
+    SinCupos,
+    _obtener_db_nativa,
+    cancelar_inscripcion,
+    crear_indices_nativos,
+    inscribir,
+)
+
+
+class CuposConcurrencyTestCase(TransactionTestCase):
+    """
+    Suite de pruebas de concurrencia y resiliencia para gestión de cupos (PS-01).
+    Usa TransactionTestCase para permitir que múltiples hilos accedan a los datos
+    confirmados en la base de datos temporal de pruebas de MongoDB.
+    """
+
+    def setUp(self):
+        # 1. Asegurar que PyMongo apunte a la BD temporal de pruebas ("test_...")
+        _obtener_db_nativa.cache_clear()
+
+        # 2. Limpiar colecciones de prueba antes de cada caso
+        Inscripcion.objects.all().delete()
+        Actividad.objects.all().delete()
+        Usuario.objects.all().delete()
+
+        # 3. Crear 20 usuarios válidos (mayores de 18 años según regla de modelo)
+        self.usuarios = []
+        fecha_nac_adulto = date(1995, 5, 15)
+        for i in range(20):
+            u = Usuario.objects.create(
+                firebase_uid=f"uid_test_{i}_{uuid.uuid4().hex[:6]}",
+                correo=f"test{i}@ejemplo.com",
+                tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+                nombre_mostrar=f"Usuario {i}",
+                datos_persona=DatosPersona(
+                    nombres=f"Nombre {i}",
+                    apellidos=f"Apellido {i}",
+                    fecha_nacimiento=fecha_nac_adulto,
+                ),
+            )
+            self.usuarios.append(u)
+
+        # 4. Crear organizador de la actividad
+        self.organizador = Usuario.objects.create(
+            firebase_uid=f"uid_org_{uuid.uuid4().hex[:6]}",
+            correo="org@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            nombre_mostrar="Organizador",
+            datos_persona=DatosPersona(
+                nombres="Organizador",
+                apellidos="Principal",
+                fecha_nacimiento=fecha_nac_adulto,
+            ),
+        )
+
+        # 5. Crear actividad con exactamente 5 cupos
+        inicio = timezone.now() + timedelta(days=1)
+        fin = inicio + timedelta(hours=2)
+        self.actividad = Actividad.objects.create(
+            titulo="Taller de Concurrencia",
+            descripcion="Prueba de estrés de cupos",
+            modalidad=Actividad.Modalidad.ONLINE,
+            estado=Actividad.Estado.PUBLICADA,
+            clasificacion=Clasificacion(
+                categoria=TaxonomiaRef(
+                    taxonomia_id="000000000000000000000001", nombre="Educación"
+                ),
+                nivel_esfuerzo=TaxonomiaRef(
+                    taxonomia_id="000000000000000000000002", nombre="Bajo"
+                ),
+            ),
+            horario=Horario(inicio=inicio, fin=fin),
+            cupos=Cupos(total=5, disponible=5),
+            costo=Costo(monto=0),
+            creador=Creador(
+                usuario_id=self.organizador.pk,
+                nombre_mostrar="Organizador",
+                tipo_cuenta="persona",
+            ),
+        )
+
+    @patch("usuarios.services.crear_notificacion_usuario")
+    @patch("usuarios.services.agregar_miembro_chat")
+    @patch("usuarios.services.quitar_miembro_chat")
+    def test_1_concurrencia_inscribir_20_usuarios_5_cupos(
+        self, mock_quitar, mock_agregar, mock_notif
+    ):
+        """PS-01 / CA 4: 20 solicitudes en paralelo para 5 cupos -> 5 confirmadas, 0 cupos, 15 SinCupos."""
+        excepciones = []
+        confirmadas = 0
+        otros_errores = []
+
+        def tarea(usuario):
+            try:
+                return inscribir(usuario, self.actividad.pk, ip_origen="127.0.0.1")
+            except Exception as e:
+                return e
+
+        with ThreadPoolExecutor(max_workers=20) as executor:
+            futuros = [executor.submit(tarea, u) for u in self.usuarios]
+            for futuro in as_completed(futuros):
+                resultado = futuro.result()
+                if isinstance(resultado, SinCupos):
+                    excepciones.append(resultado)
+                elif isinstance(resultado, Inscripcion):
+                    confirmadas += 1
+                else:
+                    otros_errores.append(resultado)
+
+        self.actividad.refresh_from_db()
+
+        self.assertEqual(otros_errores, [], f"Errores inesperados: {otros_errores}")
+        self.assertEqual(confirmadas, 5)
+        self.assertEqual(len(excepciones), 15)
+        self.assertEqual(self.actividad.cupos.disponible, 0)
+        self.assertEqual(
+            Inscripcion.objects.filter(
+                actividad=self.actividad, estado=Inscripcion.Estado.CONFIRMADA
+            ).count(),
+            5,
+        )
+
+    @patch("usuarios.services.crear_notificacion_usuario")
+    @patch("usuarios.services.agregar_miembro_chat")
+    @patch("usuarios.services.quitar_miembro_chat")
+    def test_2_cancelacion_concurrente_devuelve_cupo_una_vez(
+        self, mock_quitar, mock_agregar, mock_notif
+    ):
+        """Cancelar 2 veces en paralelo la misma inscripción devuelve el cupo una sola vez."""
+        usuario = self.usuarios[0]
+        inscribir(usuario, self.actividad.pk, ip_origen="127.0.0.1")
+
+        self.actividad.refresh_from_db()
+        self.assertEqual(self.actividad.cupos.disponible, 4)
+
+        def tarea():
+            try:
+                return cancelar_inscripcion(usuario, self.actividad.pk)
+            except Exception as e:
+                return e
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futuros = [executor.submit(tarea) for _ in range(2)]
+            resultados = [f.result() for f in as_completed(futuros)]
+
+        exitosas = [r for r in resultados if isinstance(r, Inscripcion)]
+        no_encontradas = [r for r in resultados if isinstance(r, InscripcionNoEncontrada)]
+
+        self.actividad.refresh_from_db()
+        self.assertEqual(len(exitosas), 1)
+        self.assertEqual(len(no_encontradas), 1)
+        self.assertEqual(self.actividad.cupos.disponible, 5)
+
+    @patch("usuarios.services.crear_notificacion_usuario")
+    @patch("usuarios.services.agregar_miembro_chat")
+    @patch("usuarios.services.quitar_miembro_chat")
+    def test_3_reinscripcion(self, mock_quitar, mock_agregar, mock_notif):
+        """Cancelar y volver a inscribirse reutiliza el registro y deja 1 inscripción confirmada."""
+        usuario = self.usuarios[1]
+        insc1 = inscribir(usuario, self.actividad.pk, ip_origen="127.0.0.1")
+
+        cancelar_inscripcion(usuario, self.actividad.pk)
+        self.actividad.refresh_from_db()
+        self.assertEqual(self.actividad.cupos.disponible, 5)
+
+        insc2 = inscribir(usuario, self.actividad.pk, ip_origen="127.0.0.1")
+        self.assertEqual(insc1.pk, insc2.pk)
+        self.assertEqual(insc2.estado, Inscripcion.Estado.CONFIRMADA)
+
+        self.actividad.refresh_from_db()
+        self.assertEqual(self.actividad.cupos.disponible, 4)
+        self.assertEqual(
+            Inscripcion.objects.filter(
+                usuario=usuario, estado=Inscripcion.Estado.CONFIRMADA
+            ).count(),
+            1,
+        )
+
+    @patch("usuarios.services.crear_notificacion_usuario")
+    @patch(
+        "usuarios.services.agregar_miembro_chat",
+        side_effect=Exception("Firestore Timeout"),
+    )
+    def test_4_firestore_falla_mantiene_inscripcion(self, mock_agregar, mock_notif):
+        """Simular caída de Firestore (Timeout): la inscripción debe guardarse exitosamente en MongoDB."""
+        usuario = self.usuarios[2]
+
+        inscripcion = inscribir(usuario, self.actividad.pk, ip_origen="127.0.0.1")
+
+        self.assertEqual(inscripcion.estado, Inscripcion.Estado.CONFIRMADA)
+        self.actividad.refresh_from_db()
+        self.assertEqual(self.actividad.cupos.disponible, 4)
+
+    @patch("usuarios.services.crear_notificacion_usuario")
+    @patch("usuarios.services.agregar_miembro_chat")
+    @patch("usuarios.services.quitar_miembro_chat")
+    @patch(
+        "usuarios.models.Inscripcion.objects.create",
+        side_effect=Exception("Error de BD Simulado"),
+    )
+    def test_5_error_en_guardado_devuelve_cupo(
+        self, mock_create, mock_quitar, mock_agregar, mock_notif
+    ):
+        """Si falla el guardado en Django tras descontar cupo en PyMongo, el cupo debe restituirse."""
+        usuario = self.usuarios[3]
+
+        with self.assertRaises(Exception):
+            inscribir(usuario, self.actividad.pk, ip_origen="127.0.0.1")
+
+        self.actividad.refresh_from_db()
+        self.assertEqual(self.actividad.cupos.disponible, 5)
+
+
+class PermisosInscripcionTestCase(TransactionTestCase):
+    """Pruebas de permisos para inscripción en actividades (HU-021)."""
+
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Inscripcion.objects.all().delete()
+        Actividad.objects.all().delete()
+        Usuario.objects.all().delete()
+
+        self.organizador = Usuario.objects.create(
+            firebase_uid="uid_org_1",
+            correo="org@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            nombre_mostrar="Organizador",
+            datos_persona=DatosPersona(
+                nombres="A", apellidos="B", fecha_nacimiento=date(1990, 1, 1)
+            ),
+        )
+        self.actividad = Actividad.objects.create(
+            titulo="Taller",
+            descripcion="Desc",
+            modalidad=Actividad.Modalidad.ONLINE,
+            estado=Actividad.Estado.PUBLICADA,
+            clasificacion=Clasificacion(
+                categoria=TaxonomiaRef(
+                    taxonomia_id="000000000000000000000001", nombre="Edu"
+                ),
+                nivel_esfuerzo=TaxonomiaRef(
+                    taxonomia_id="000000000000000000000002", nombre="Bajo"
+                ),
+            ),
+            horario=Horario(
+                inicio=timezone.now() + timedelta(days=1),
+                fin=timezone.now() + timedelta(days=1, hours=2),
+            ),
+            cupos=Cupos(total=5, disponible=5),
+            creador=Creador(
+                usuario_id=self.organizador.pk,
+                nombre_mostrar="O",
+                tipo_cuenta="persona",
+            ),
+        )
+
+        self.client = APIClient()
+
+    def test_organizacion_recibe_403_al_inscribirse(self):
+        """Una cuenta de organización no puede inscribirse en actividades."""
+        empresa = Usuario.objects.create(
+            firebase_uid="uid_empresa_1",
+            correo="empresa@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.EMPRESA,
+            nombre_mostrar="Mi Empresa SpA",
+            datos_entidad=DatosEntidad(
+                rut="76000000-K",
+                razon_social="Mi Empresa SpA",
+                fecha_creacion=date(2020, 1, 1),
+            ),
+        )
+
+        self.client.force_authenticate(user=empresa)
+        url = reverse(
+            "actividades-inscribir", kwargs={"actividad_id": str(self.actividad.pk)}
+        )
+
+        response = self.client.post(url)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(
+            response.data["detail"],
+            "Las organizaciones no pueden inscribirse en actividades.",
+        )
+
+
+class RegistroUsuarioTestCase(TransactionTestCase):
+    """Pruebas de registro de usuarios, rollback en Firebase y reglas de seguridad (HU-001 / HU-039)."""
+
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Usuario.objects.all().delete()
+        self.client = APIClient()
+
+    @patch("usuarios.views.fb_auth.delete_user")
+    @patch("usuarios.views._firebase_app")
+    def test_registro_menor_de_edad_falla_y_hace_rollback(
+        self, mock_firebase_app, mock_delete_user
+    ):
+        """Menor de 18 años recibe 400, mensaje exacto, no se guarda y borra cuenta en Firebase."""
+        identidad = IdentidadFirebase(
+            firebase_uid="uid_menor_123",
+            correo="menor@ejemplo.com",
+        )
+        self.client.force_authenticate(user=identidad)
+
+        hace_15_anos = date.today() - timedelta(days=15 * 365)
+
+        payload = {
+            "tipo_cuenta": "persona",
+            "nombre_mostrar": "Estudiante Joven",
+            "datos_persona": {
+                "nombres": "Juan",
+                "apellidos": "Pérez",
+                "fecha_nacimiento": hace_15_anos.strftime("%Y-%m-%d"),
+            },
+            "acepta_privacidad": True,
+        }
+
+        url = reverse("auth-registro")
+        response = self.client.post(url, payload, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("datos_persona", response.data)
+        self.assertIn("fecha_nacimiento", response.data["datos_persona"])
+        self.assertEqual(
+            response.data["datos_persona"]["fecha_nacimiento"][0],
+            "Usuario menor de edad, no puede registrarse.",
+        )
+        self.assertFalse(
+            Usuario.objects.filter(firebase_uid="uid_menor_123").exists()
+        )
+        mock_delete_user.assert_called_once_with(
+            "uid_menor_123", app=mock_firebase_app.return_value
+        )
+
+    @patch("usuarios.views.fb_auth.delete_user")
+    @patch("usuarios.views._firebase_app")
+    def test_correo_viene_solo_del_token_e_ignora_el_del_body(
+        self, mock_firebase_app, mock_delete_user
+    ):
+        """Usa el correo del token de Firebase, ignora campos extra y registra privacidad_aceptada_en."""
+        identidad = IdentidadFirebase(
+            firebase_uid="uid_token_correo_1",
+            correo="real_token@ejemplo.com",
+        )
+        self.client.force_authenticate(user=identidad)
+
+        payload = {
+            "tipo_cuenta": "persona",
+            "nombre_mostrar": "Usuario Token",
+            "correo": "falso_en_body@ejemplo.com",
+            "rol": "admin",
+            "is_active": False,
+            "datos_persona": {
+                "nombres": "Ana",
+                "apellidos": "Soto",
+                "fecha_nacimiento": "1995-03-10",
+            },
+            "acepta_privacidad": True,
+        }
+
+        url = reverse("auth-registro")
+        response = self.client.post(url, payload, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["correo"], "real_token@ejemplo.com")
+
+        usuario = Usuario.objects.get(firebase_uid="uid_token_correo_1")
+        self.assertEqual(usuario.correo, "real_token@ejemplo.com")
+        self.assertEqual(usuario.rol, Usuario.Rol.CLIENTE)
+        self.assertTrue(usuario.is_active)
+        self.assertIsNotNone(usuario.privacidad_aceptada_en)
+        mock_delete_user.assert_not_called()
+
+    @patch("usuarios.views.fb_auth.delete_user")
+    @patch("usuarios.views._firebase_app")
+    def test_sin_correo_en_token_responde_400_y_hace_rollback(
+        self, mock_firebase_app, mock_delete_user
+    ):
+        """Si el token no trae correo, responde 400 y elimina la cuenta huérfana en Firebase."""
+        identidad = IdentidadFirebase(
+            firebase_uid="uid_sin_correo_1",
+            correo="",
+        )
+        self.client.force_authenticate(user=identidad)
+
+        payload = {
+            "tipo_cuenta": "persona",
+            "nombre_mostrar": "Sin Correo",
+            "correo": "inventado@ejemplo.com",
+            "datos_persona": {
+                "nombres": "Luis",
+                "apellidos": "Ríos",
+                "fecha_nacimiento": "1992-07-20",
+            },
+            "acepta_privacidad": True,
+        }
+
+        url = reverse("auth-registro")
+        response = self.client.post(url, payload, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("correo", response.data)
+        self.assertFalse(
+            Usuario.objects.filter(firebase_uid="uid_sin_correo_1").exists()
+        )
+        mock_delete_user.assert_called_once_with(
+            "uid_sin_correo_1", app=mock_firebase_app.return_value
+        )
+
+    @patch("usuarios.views.fb_auth.delete_user")
+    @patch("usuarios.views._firebase_app")
+    def test_sin_aceptar_privacidad_responde_400_y_hace_rollback(
+        self, mock_firebase_app, mock_delete_user
+    ):
+        """Si acepta_privacidad es False o falta, responde 400 y hace rollback en Firebase."""
+        identidad = IdentidadFirebase(
+            firebase_uid="uid_sin_priv_1",
+            correo="privacidad@ejemplo.com",
+        )
+        self.client.force_authenticate(user=identidad)
+
+        payload = {
+            "tipo_cuenta": "persona",
+            "nombre_mostrar": "Sin Privacidad",
+            "datos_persona": {
+                "nombres": "Sofía",
+                "apellidos": "Mora",
+                "fecha_nacimiento": "1994-11-05",
+            },
+            "acepta_privacidad": False,
+        }
+
+        url = reverse("auth-registro")
+        response = self.client.post(url, payload, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("acepta_privacidad", response.data)
+        self.assertFalse(
+            Usuario.objects.filter(firebase_uid="uid_sin_priv_1").exists()
+        )
+        mock_delete_user.assert_called_once_with(
+            "uid_sin_priv_1", app=mock_firebase_app.return_value
+        )
+
+    @patch("usuarios.views.fb_auth.delete_user")
+    @patch("usuarios.views._firebase_app")
+    def test_telefono_duplicado_responde_409_y_hace_rollback(
+        self, mock_firebase_app, mock_delete_user
+    ):
+        """Si el teléfono ya está registrado, responde 409 y elimina la cuenta huérfana en Firebase."""
+        crear_indices_nativos()
+
+        Usuario.objects.create(
+            firebase_uid="uid_existente_tel",
+            correo="existente@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            nombre_mostrar="Existente",
+            telefono="+56911112222",
+            datos_persona=DatosPersona(
+                nombres="Pedro",
+                apellidos="Díaz",
+                fecha_nacimiento=date(1990, 1, 1),
+            ),
+        )
+
+        identidad = IdentidadFirebase(
+            firebase_uid="uid_nuevo_tel_duplicado",
+            correo="nuevo_tel@ejemplo.com",
+        )
+        self.client.force_authenticate(user=identidad)
+
+        payload = {
+            "tipo_cuenta": "persona",
+            "nombre_mostrar": "Duplicado Tel",
+            "telefono": "911112222",
+            "datos_persona": {
+                "nombres": "Pedro",
+                "apellidos": "Duplicado",
+                "fecha_nacimiento": "1991-02-02",
+            },
+            "acepta_privacidad": True,
+        }
+
+        url = reverse("auth-registro")
+        response = self.client.post(url, payload, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertFalse(
+            Usuario.objects.filter(firebase_uid="uid_nuevo_tel_duplicado").exists()
+        )
+        mock_delete_user.assert_called_once_with(
+            "uid_nuevo_tel_duplicado", app=mock_firebase_app.return_value
+        )
+
+
+class CatalogoFiltrosTestCase(TransactionTestCase):
+    """Pruebas para el catálogo de actividades, filtros por comuna y privacidad (HU-007, HU-018)."""
+
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Actividad.objects.all().delete()
+        Usuario.objects.all().delete()
+        Taxonomia.objects.all().delete()
+
+        self.client = APIClient()
+
+        # 1. Crear taxonomías requeridas para publicar
+        self.cat = Taxonomia.objects.create(tipo=Taxonomia.Tipo.CATEGORIA, nombre="Taller", activa=True)
+        self.esf = Taxonomia.objects.create(tipo=Taxonomia.Tipo.NIVEL_ESFUERZO, nombre="Bajo", activa=True)
+
+        # 2. Crear un usuario público verificado para crear la actividad
+        from usuarios.models import VerificacionPublicador, DocumentosVerificacion
+        self.publicador = Usuario.objects.create(
+            firebase_uid="uid_pub_1",
+            correo="pub@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            rol=Usuario.Rol.PUBLICADOR,
+            nombre_mostrar="Publicador Test",
+            datos_persona=DatosPersona(
+                nombres="Juan", apellidos="Pérez", fecha_nacimiento=date(1990, 1, 1)
+            ),
+            verificacion_publicador=VerificacionPublicador(
+                estado=VerificacionPublicador.Estado.APROBADA,
+                rut="12345678-5",
+                documentos=DocumentosVerificacion()
+            )
+        )
+
+    def test_catalogo_filtro_comuna_y_privacidad_coordenadas(self):
+        """
+        Verifica que la comuna se guarde normalizada, el filtro responda a mayúsculas/minúsculas,
+        y que el catálogo oculte la dirección exacta (HU-018).
+        """
+        self.client.force_authenticate(user=self.publicador)
+
+        comuna_entrada_sucia = "   pUeNtE aLTo   "
+        print("\n--- INICIO PRUEBA DE COMUNAS ---")
+        print(f"1. Ingresando actividad con comuna cruda: '{comuna_entrada_sucia}'")
+
+        # 1. Crear actividad con comuna sucia
+        inicio = timezone.now() + timedelta(days=2)
+        fin = inicio + timedelta(hours=2)
+        payload = {
+            "titulo": "Taller de Prueba",
+            "descripcion": "Probando filtros de catálogo",
+            "modalidad": "presencial",
+            "clasificacion": {
+                "categoria": {"taxonomia_id": str(self.cat.pk)},
+                "nivel_esfuerzo": {"taxonomia_id": str(self.esf.pk)}
+            },
+            "horario": {
+                "inicio": inicio.isoformat(),
+                "fin": fin.isoformat()
+            },
+            "cupos": {"total": 10},
+            "ubicacion": {
+                "comuna": comuna_entrada_sucia,
+                "direccion_privada": "Calle Falsa 123",
+                "geo_exacta": {"coordinates": [-70.57, -33.61]}
+            }
+        }
+
+        url_catalogo = reverse("actividades-list-create")
+        resp_crear = self.client.post(url_catalogo, payload, format="json")
+        self.assertEqual(resp_crear.status_code, status.HTTP_201_CREATED)
+        
+        comuna_guardada = resp_crear.data["ubicacion"]["comuna"]
+        print(f"-> ¡Éxito! Guardado en base de datos como: '{comuna_guardada}'")
+        self.assertEqual(comuna_guardada, "puente alto")
+
+        # 2. Filtrar catálogo con otra variación de la misma comuna (mayúsculas)
+        comuna_busqueda_cruda = "PUENTE ALTO "
+        print(f"\n2. Buscando en catálogo con query param: ?comuna='{comuna_busqueda_cruda}'")
+        resp_filtro = self.client.get(url_catalogo, {"comuna": comuna_busqueda_cruda})
+        
+        self.assertEqual(resp_filtro.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(resp_filtro.data), 1)
+        print(f"-> ¡Match exacto en MongoDB! Actividades encontradas: {len(resp_filtro.data)}")
+
+        actividad_devuelta = resp_filtro.data[0]
+        self.assertEqual(actividad_devuelta["titulo"], "Taller de Prueba")
+
+        # 3. Verificar privacidad (HU-018): ocultar geo_exacta y direccion_privada en el catálogo
+        ubicacion_devuelta = actividad_devuelta["ubicacion"]
+        self.assertIn("comuna", ubicacion_devuelta)
+        self.assertNotIn("geo_exacta", ubicacion_devuelta, "Las coordenadas se filtraron al público.")
+        self.assertNotIn("direccion_privada", ubicacion_devuelta, "La dirección privada se filtró al público.")
+        print(f"\n3. Privacidad verificada: Al catálogo público solo llegó '{ubicacion_devuelta['comuna']}', sin coordenadas ni dirección.")
+
+        # 4. Probar descarte con una comuna diferente
+        comuna_descarte = "SANTIAGO"
+        print(f"\n4. Buscando comuna de descarte: ?comuna='{comuna_descarte}'")
+        resp_vacio = self.client.get(url_catalogo, {"comuna": comuna_descarte})
+        self.assertEqual(resp_vacio.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(resp_vacio.data), 0, "No debe traer actividades de otras comunas.")
+        print(f"-> Actividades devueltas: {len(resp_vacio.data)} (Descarte correcto)")
+        print("--- FIN PRUEBA DE COMUNAS ---\n")
+
+
+class RecuperarPasswordTestCase(TransactionTestCase):
+    """Pruebas de recuperación de contraseña por backend."""
+
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.url = reverse("auth-recuperar-clave")
+
+    def test_1_correo_invalido_responde_400(self):
+        """Formato de correo inválido devuelve 400 sin llamar a Firebase."""
+        with patch("usuarios.services.requests.post") as mock_post:
+            resp = self.client.post(self.url, {"correo": "no-es-un-correo"}, format="json")
+
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("correo", resp.data)
+        mock_post.assert_not_called()
+
+    @override_settings(FIREBASE_WEB_API_KEY="api-key-prueba")
+    def test_2_respuesta_generica_en_correo_existente_e_inexistente(self):
+        """Responde 200 con el mismo mensaje neutral exista o no la cuenta."""
+        mensaje_esperado = (
+            "Si el correo está registrado, en breve recibirás instrucciones para "
+            "restablecer tu contraseña."
+        )
+        respuesta_ok = MagicMock(status_code=200)
+
+        with patch("usuarios.services.requests.post", return_value=respuesta_ok) as mock_post:
+            resp_existe = self.client.post(
+                self.url, {"correo": "  Usuario@Ejemplo.com  "}, format="json"
+            )
+            resp_no_existe = self.client.post(
+                self.url, {"correo": "nadie@ejemplo.com"}, format="json"
+            )
+
+        self.assertEqual(resp_existe.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_existe.data["detail"], mensaje_esperado)
+        self.assertEqual(resp_no_existe.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_no_existe.data["detail"], mensaje_esperado)
+        self.assertEqual(mock_post.call_count, 2)
+        self.assertEqual(
+            mock_post.call_args_list[0].kwargs["json"]["email"], "usuario@ejemplo.com"
+        )
+
+    @override_settings(FIREBASE_WEB_API_KEY="api-key-prueba")
+    def test_3_error_firebase_responde_200_y_log_no_expone_correo_ni_body(self):
+        """Si Firebase falla (ej. 400/500), mantiene 200 neutral y no loguea el correo ni resp.text."""
+        correo_sensible = "privado.usuario@ejemplo.com"
+        respuesta_error = MagicMock(
+            status_code=400,
+            text=f"Error detallado para {correo_sensible}",
+        )
+        respuesta_error.json.return_value = {"error": {"message": "INVALID_EMAIL"}}
+
+        with (
+            patch("usuarios.services.requests.post", return_value=respuesta_error),
+            self.assertLogs("usuarios.services", level="WARNING") as logs,
+        ):
+            resp = self.client.post(self.url, {"correo": correo_sensible}, format="json")
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        texto_logs = "\n".join(logs.output)
+        self.assertNotIn(correo_sensible, texto_logs)
+        self.assertNotIn("Error detallado para", texto_logs)
+        self.assertIn("400", texto_logs)
+        self.assertIn("INVALID_EMAIL", texto_logs)
+
+    @override_settings(
+        REST_FRAMEWORK={
+            "DEFAULT_AUTHENTICATION_CLASSES": [
+                "usuarios.authentication.FirebaseAuthentication",
+            ],
+            "DEFAULT_PERMISSION_CLASSES": [
+                "rest_framework.permissions.IsAuthenticated",
+            ],
+            "UNAUTHENTICATED_USER": None,
+            "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+            "DEFAULT_RENDERER_CLASSES": [
+                "rest_framework.renderers.JSONRenderer",
+            ],
+            "DEFAULT_THROTTLE_CLASSES": [
+                "rest_framework.throttling.AnonRateThrottle",
+            ],
+            "DEFAULT_THROTTLE_RATES": {
+                "anon": "10/min",
+                "login": "10/min",
+            },
+        }
+    )
+    def test_4_limite_mas_de_10_solicitudes_por_minuto_devuelve_429(self):
+        """Al superar las 10 solicitudes por minuto, responde 429 con 'Demasiados intentos.'."""
+        from usuarios.views import LoginRateThrottle
+
+        timer_anterior = getattr(LoginRateThrottle, "timer", None)
+        LoginRateThrottle.timer = time.time
+        cache.clear()
+
+        try:
+            with patch("usuarios.services.enviar_correo_recuperacion"):
+                for _ in range(10):
+                    r = self.client.post(self.url, {"correo": "test@ejemplo.com"}, format="json")
+                    self.assertEqual(r.status_code, status.HTTP_200_OK)
+
+                r_bloqueada = self.client.post(
+                    self.url, {"correo": "test@ejemplo.com"}, format="json"
+                )
+
+            self.assertEqual(r_bloqueada.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+            self.assertEqual(r_bloqueada.data["detail"], "Demasiados intentos.")
+        finally:
+            LoginRateThrottle.timer = timer_anterior
+            cache.clear()
+
+
+class MisInscripcionesTestCase(TransactionTestCase):
+    """Pruebas para GET /api/inscripciones/mias/ (HU-023)."""
+
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Inscripcion.objects.all().delete()
+        Actividad.objects.all().delete()
+        Usuario.objects.all().delete()
+
+        self.client = APIClient()
+        self.url = reverse("inscripciones-mias")
+        fecha_nac = date(1992, 4, 10)
+
+        self.usuario_a = Usuario.objects.create(
+            firebase_uid="uid_user_a",
+            correo="user_a@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            nombre_mostrar="Usuario A",
+            datos_persona=DatosPersona(
+                nombres="Ana", apellidos="Araya", fecha_nacimiento=fecha_nac
+            ),
+        )
+        self.usuario_b = Usuario.objects.create(
+            firebase_uid="uid_user_b",
+            correo="user_b@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            nombre_mostrar="Usuario B",
+            datos_persona=DatosPersona(
+                nombres="Beto", apellidos="Bravo", fecha_nacimiento=fecha_nac
+            ),
+        )
+        self.organizador = Usuario.objects.create(
+            firebase_uid="uid_org_hu023",
+            correo="org_hu023@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            nombre_mostrar="Org HU023",
+            datos_persona=DatosPersona(
+                nombres="Carla", apellidos="Cádiz", fecha_nacimiento=fecha_nac
+            ),
+        )
+
+        ahora = timezone.now()
+        self.act_futura_cercana = self._crear_actividad(
+            "Taller Futuro Cercano", ahora + timedelta(days=2)
+        )
+        self.act_futura_lejana = self._crear_actividad(
+            "Taller Futuro Lejano", ahora + timedelta(days=5)
+        )
+        # TRUCO AQUÍ: La creamos a futuro para que inscribir() lo permita
+        self.act_pasada = self._crear_actividad(
+            "Taller Pasado", ahora + timedelta(days=10)
+        )
+        self.act_user_b = self._crear_actividad(
+            "Actividad Solo Usuario B", ahora + timedelta(days=1)
+        )
+
+    def _crear_actividad(self, titulo: str, inicio):
+        return Actividad.objects.create(
+            titulo=titulo,
+            descripcion="Descripción de prueba",
+            modalidad=Actividad.Modalidad.ONLINE,
+            estado=Actividad.Estado.PUBLICADA,
+            clasificacion=Clasificacion(
+                categoria=TaxonomiaRef(
+                    taxonomia_id="000000000000000000000001", nombre="Taller"
+                ),
+                nivel_esfuerzo=TaxonomiaRef(
+                    taxonomia_id="000000000000000000000002", nombre="Bajo"
+                ),
+            ),
+            horario=Horario(inicio=inicio, fin=inicio + timedelta(hours=2)),
+            cupos=Cupos(total=10, disponible=10),
+            creador=Creador(
+                usuario_id=self.organizador.pk,
+                nombre_mostrar="Org HU023",
+                tipo_cuenta="persona",
+            ),
+        )
+
+    @patch("usuarios.services.crear_notificacion_usuario")
+    @patch("usuarios.services.agregar_miembro_chat")
+    @patch("usuarios.services.quitar_miembro_chat")
+    def test_usuario_a_no_ve_inscripciones_de_usuario_b_y_respeta_orden(
+        self, mock_quitar, mock_agregar, mock_notif
+    ):
+        """Asegura aislamiento A/B, orden (confirmadas futuras asc, luego resto) y sin datos sensibles."""
+        ahora = timezone.now()
+
+        insc_lejana = inscribir(self.usuario_a, self.act_futura_lejana.pk)
+        insc_cercana = inscribir(self.usuario_a, self.act_futura_cercana.pk)
+        
+        # Inscribimos al usuario y luego "envejecemos" la inscripción mandándola al pasado
+        insc_pasada = inscribir(self.usuario_a, self.act_pasada.pk)
+        insc_pasada.estado = Inscripcion.Estado.CANCELADA
+        insc_pasada.actividad_resumen.fecha_inicio = ahora - timedelta(days=3)
+        insc_pasada.save()
+
+        # Usuario B se inscribe en su actividad
+        insc_b = inscribir(self.usuario_b, self.act_user_b.pk)
+
+        self.client.force_authenticate(user=self.usuario_a)
+        resp = self.client.get(self.url, {"usuario": str(self.usuario_b.pk)})
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        ids_devueltos = [item["id"] for item in resp.data]
+        self.assertNotIn(str(insc_b.pk), ids_devueltos)
+        self.assertEqual(
+            ids_devueltos,
+            [str(insc_cercana.pk), str(insc_lejana.pk), str(insc_pasada.pk)],
+        )
+
+        for item in resp.data:
+            self.assertNotIn("participante_resumen", item)
+            self.assertIn("actividad_resumen", item)
+            self.assertIn("portada", item["actividad_resumen"])
+
+        # Filtro opcional ?estado=cancelada
+        resp_canceladas = self.client.get(self.url, {"estado": "cancelada"})
+        self.assertEqual(resp_canceladas.status_code, status.HTTP_200_OK)
+        self.assertEqual([i["id"] for i in resp_canceladas.data], [str(insc_pasada.pk)])
+
+
+class ActividadesCercanasTestCase(TransactionTestCase):
+    """Pruebas para búsqueda espacial con $geoNear en MongoDB."""
+
+    def setUp(self):
+        ahora = timezone.now()
+        _obtener_db_nativa.cache_clear()
+        Actividad.objects.all().delete()
+        Usuario.objects.all().delete()
+
+        # Crítico: El índice 2dsphere debe existir en la BD de pruebas para que $geoNear no falle
+        crear_indices_nativos()
+
+        self.client = APIClient()
+        self.url = reverse("actividades-cercanas")
+
+        self.usuario = Usuario.objects.create(
+            firebase_uid="uid_test_geo",
+            correo="geo@ejemplo.com",
+            tipo_cuenta="persona",
+            nombre_mostrar="Usuario Geo",
+            datos_persona=DatosPersona(
+                nombres="A", apellidos="B", fecha_nacimiento=date(1990, 1, 1)
+            )
+        )
+        self.client.force_authenticate(user=self.usuario)
+
+        # Actividad en Providencia (Aprox 5-6 km del centro de Santiago)
+        self.act_cercana = self._crear_actividad("Taller Providencia", -70.6120, -33.4320, ahora)
+        
+        # Actividad en Curacaví (Aprox 45 km) para que no supere el max_value=100 del serializador
+        self.act_lejana = self._crear_actividad("Taller Lejano", -71.1396, -33.4022, ahora)
+
+    def _crear_actividad(self, titulo, lng, lat, ahora):
+        return Actividad.objects.create(
+            titulo=titulo,
+            descripcion="Prueba de geolocalización",
+            modalidad=Actividad.Modalidad.PRESENCIAL,
+            estado=Actividad.Estado.PUBLICADA,
+            horario=Horario(inicio=ahora + timedelta(days=1), fin=ahora + timedelta(days=1, hours=2)),
+            ubicacion=Ubicacion(
+                comuna="Comuna Test",
+                direccion_privada="Calle Falsa 123",
+                geo_exacta=PuntoGeoJSON(coordinates=[lng, lat])
+            ),
+            cupos=Cupos(total=10, disponible=10),
+            costo=Costo(monto=0),
+            clasificacion=Clasificacion(
+                categoria=TaxonomiaRef(taxonomia_id="000000000000000000000001", nombre="Cat"),
+                nivel_esfuerzo=TaxonomiaRef(taxonomia_id="000000000000000000000002", nombre="Esf")
+            ),
+            creador=Creador(
+                usuario_id=self.usuario.pk, nombre_mostrar="Creador", tipo_cuenta="persona"
+            )
+        )
+
+    def test_geonear_filtra_radio_y_oculta_coordenadas(self):
+        """Verifica que $geoNear filtre por radio, calcule distancia y omita geo_exacta."""
+        
+        # Búsqueda desde el centro de Santiago con radio de 15 km
+        payload = {
+            "latitud": -33.4489,
+            "longitud": -70.6693,
+            "radio_km": 15
+        }
+        
+        resp = self.client.post(self.url, payload, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        
+        # 1. Validar que solo trae la de Providencia, descartando la lejana
+        self.assertEqual(len(resp.data), 1)
+        actividad_devuelta = resp.data[0]
+        self.assertEqual(actividad_devuelta["titulo"], "Taller Providencia")
+        
+        # 2. Validar cálculo de distancia en KM enteros
+        self.assertIn("distancia_aprox_km", actividad_devuelta)
+        self.assertTrue(isinstance(actividad_devuelta["distancia_aprox_km"], int))
+        self.assertTrue(3 <= actividad_devuelta["distancia_aprox_km"] <= 8)
+        
+        # 3. Validar privacidad (Cache-Control y ocultamiento de geo_exacta)
+        self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+        self.assertNotIn("geo_exacta", actividad_devuelta["ubicacion"])
+        self.assertNotIn("direccion_privada", actividad_devuelta["ubicacion"])
+
+    def test_geonear_ordena_por_proximidad(self):
+        """Si el radio es lo suficientemente grande, la más cercana aparece primero."""
+        payload = {
+            "latitud": -33.4489,
+            "longitud": -70.6693,
+            "radio_km": 100
+        }
+        resp = self.client.post(self.url, payload, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(resp.data), 2)
+        
+        # Providencia debe estar en índice 0, Curacaví en índice 1
+        self.assertEqual(resp.data[0]["titulo"], "Taller Providencia")
+        self.assertEqual(resp.data[1]["titulo"], "Taller Lejano")
+        self.assertTrue(resp.data[0]["distancia_aprox_km"] < resp.data[1]["distancia_aprox_km"])

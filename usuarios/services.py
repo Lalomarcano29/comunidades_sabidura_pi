@@ -9,14 +9,14 @@ import cloudinary.utils
 import firebase_admin
 import requests
 from django.conf import settings
-from django.db import connections, router, transaction
+from django.db import connections, router, transaction, IntegrityError
 from django.utils import timezone
 from firebase_admin import auth as fb_auth
 from firebase_admin import credentials as fb_credentials
 from firebase_admin import firestore as fb_firestore
 from firebase_admin.exceptions import FirebaseError
 from pymongo import MongoClient
-from pymongo.errors import PyMongoError
+from pymongo.errors import PyMongoError, DuplicateKeyError
 from bson.objectid import ObjectId
 from .models import (
     Actividad,
@@ -206,11 +206,13 @@ def coleccion_actividad_chat(actividad_id):
 
 def sincronizar_sala_chat_actividad(actividad: Actividad) -> None:
     try:
+        creador = Usuario.objects.only("firebase_uid").get(pk=actividad.creador.usuario_id)
         _doc_actividad(actividad.pk).set(
             {
                 "actividad_id": str(actividad.pk),
                 "titulo": actividad.titulo,
                 "creador_usuario_id": str(actividad.creador.usuario_id),
+                "creador_firebase_uid": creador.firebase_uid,
                 "estado": actividad.estado,
                 "actualizado_en": fb_firestore.SERVER_TIMESTAMP,
             },
@@ -646,5 +648,82 @@ def enviar_correo_recuperacion(correo: str) -> None:
         raise ServicioAutenticacionNoDisponible("Servicio de autenticación no disponible.") from exc
 
     if resp.status_code != 200:
-        logger.warning("Error enviando recuperación a Firebase: %s", resp.text)
+        codigo_fb = ""
+        try:
+            codigo_fb = ((resp.json() or {}).get("error") or {}).get("message", "")
+        except ValueError:
+            codigo_fb = ""
+        logger.warning(
+            "Error enviando recuperación a Firebase (HTTP %s, código %s)",
+            resp.status_code,
+            codigo_fb or "desconocido",
+        )
         raise ErrorServicio("No fue posible procesar la solicitud de recuperación.")
+
+
+def procesar_cancelacion_actividad(actividad_id) -> int:
+    """
+    Busca todas las inscripciones confirmadas de una actividad cancelada,
+    las pasa a estado 'cancelada' y notifica a los usuarios afectados.
+    Retorna la cantidad de usuarios notificados.
+    """
+    inscripciones_afectadas = Inscripcion.objects.filter(
+        actividad_id=actividad_id,
+        estado=Inscripcion.Estado.CONFIRMADA
+    ).select_related('usuario')
+
+    ahora = timezone.now()
+    contador = 0
+
+    for inscripcion in inscripciones_afectadas:
+        # Cambiamos el estado
+        inscripcion.estado = Inscripcion.Estado.CANCELADA
+        inscripcion.fecha_cancelacion = ahora
+        inscripcion.save(update_fields=['estado', 'fecha_cancelacion'])
+
+        # Notificamos al usuario
+        crear_notificacion_usuario(
+            firebase_uid=inscripcion.usuario.firebase_uid,
+            titulo="Actividad suspendida",
+            mensaje=f"Lamentamos informarte que la actividad '{inscripcion.actividad_resumen.titulo}' ha sido cancelada por el organizador.",
+            tipo="actividad_cancelada",
+            metadata={
+                "actividad_id": str(actividad_id),
+                "inscripcion_id": str(inscripcion.pk),
+            },
+        )
+        contador += 1
+
+    return contador
+
+
+_FIREBASE_TOKEN_URL = "https://securetoken.googleapis.com/v1/token"
+
+def renovar_sesion_firebase(refresh_token: str) -> dict:
+    """
+    Intercambia un refresh_token válido por un nuevo id_token en Firebase Auth.
+    Devuelve: id_token, refresh_token, expires_in, user_id.
+    """
+    api_key = getattr(settings, "FIREBASE_WEB_API_KEY", "")
+    if not api_key:
+        raise ServicioAutenticacionNoDisponible("FIREBASE_WEB_API_KEY no configurada.")
+
+    try:
+        resp = requests.post(
+            _FIREBASE_TOKEN_URL,
+            params={"key": api_key},
+            json={"grant_type": "refresh_token", "refresh_token": refresh_token},
+            timeout=10,
+        )
+    except requests.RequestException as exc:
+        logger.warning("Fallo de red al contactar Firebase Auth Token API: %s", type(exc).__name__)
+        raise ServicioAutenticacionNoDisponible("Servicio de autenticación no disponible.") from exc
+
+    if resp.status_code == 200:
+        return resp.json()
+
+    # Si Firebase rechaza el refresh_token (inválido, revocado o expirado)
+    if resp.status_code in (400, 401, 403):
+        raise TokenFirebaseInvalido("El refresh token es inválido o ha sido revocado.")
+
+    raise ServicioAutenticacionNoDisponible("Error inesperado al renovar la sesión.")

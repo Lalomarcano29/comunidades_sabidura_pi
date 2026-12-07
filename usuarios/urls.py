@@ -15,12 +15,16 @@ from usuarios.views import (
     RecuperarPasswordView,
     SolicitudVerificacionPersonaView,
     TaxonomiaListView,
+    RenovarSesionView,
+    ModerarMensajeChatView,
+    MisInscripcionesView,
 )
 
 
 urlpatterns = [
     # Auth & Usuarios
     path("usuarios/login/", LoginView.as_view(), name="usuarios-login"),
+    path("usuarios/refresh/", RenovarSesionView.as_view(), name="usuarios-refresh"),
     path("auth/registro/", RegistroUsuarioView.as_view(), name="auth-registro"),
     path("auth/cerrar/", CerrarSesionView.as_view(), name="auth-cerrar"),
     path("auth/recuperar-clave/", RecuperarPasswordView.as_view(), name="auth-recuperar-clave"),
@@ -43,6 +47,10 @@ urlpatterns = [
     path("actividades/<str:actividad_id>/", ActividadDetalleView.as_view(), name="actividades-detalle"),
     path("actividades/<str:actividad_id>/portada/", ActividadFotoView.as_view(), name="actividades-portada"),
     path("actividades/<str:actividad_id>/inscribir/", ActividadInscripcionView.as_view(), name="actividades-inscribir"),
+    path("inscripciones/mias/", MisInscripcionesView.as_view(), name="inscripciones-mias"),
+
+    #Chat
+    path("actividades/<str:actividad_id>/chat/mensajes/<str:mensaje_id>/ocultar/", ModerarMensajeChatView.as_view(), name="actividades-chat-ocultar"),
 
     # Documentos y Verificación
     path("perfil/documentos/", DocumentosEntidadView.as_view(), name="perfil-documentos-empresa"),

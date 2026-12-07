@@ -1,8 +1,9 @@
 from bson import ObjectId
 from rest_framework import serializers
+import cloudinary.utils
 from .permissions import puede_publicar
 from django.core.exceptions import ValidationError as DjangoValidationError
-from .validators import separar_rut, validar_rut_partes, normalizar_telefono_cl, validar_telefono_cl
+from .validators import separar_rut, validar_rut_partes, normalizar_telefono_cl, validar_telefono_cl, calcular_edad, normalizar_comuna
 from .models import (
     Taxonomia,
     TaxonomiaRef,
@@ -112,6 +113,15 @@ class DatosPersonaSerializer(serializers.Serializer):
     fecha_nacimiento = serializers.DateField()
     habilidades = TaxonomiaRefSerializer(many=True, required=False, default=list, max_length=MAX_HABILIDADES_USUARIO)
 
+    def validate_fecha_nacimiento(self, value):
+        try:
+            edad = calcular_edad(value)
+            if edad is not None and edad < 18:
+                raise serializers.ValidationError("Usuario menor de edad, no puede registrarse.")
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages)
+        return value
+    
     def validate_habilidades(self, items):
         return resolver_habilidades_validas(items)
 
@@ -127,8 +137,12 @@ class RegistroUsuarioSerializer(serializers.Serializer):
     telefono = serializers.CharField(max_length=20, required=False, allow_blank=True, default="")
     datos_persona = DatosPersonaSerializer(required=False, allow_null=True)
     datos_entidad = DatosEntidadSerializer(required=False, allow_null=True)
+    acepta_privacidad = serializers.BooleanField(required=True, write_only=True)
 
     def validate(self, attrs):
+        if not attrs.get("acepta_privacidad"):
+            raise serializers.ValidationError({"acepta_privacidad": "Debes aceptar el aviso de privacidad para registrarte."})
+        
         tipo_cuenta = attrs.get("tipo_cuenta")
         if tipo_cuenta == Usuario.TipoCuenta.PERSONA and not attrs.get("datos_persona"):
             raise serializers.ValidationError({"datos_persona": "Requerido para cuentas de tipo persona."})
@@ -143,6 +157,7 @@ class PerfilConsultaSerializer(serializers.ModelSerializer):
     datos_entidad = DatosEntidadSerializer(read_only=True)
     habilidades_destacadas = serializers.SerializerMethodField()
     puede_publicar_actividades = serializers.SerializerMethodField()
+    estado_verificacion = serializers.SerializerMethodField()
 
     class Meta:
         model = Usuario
@@ -160,6 +175,7 @@ class PerfilConsultaSerializer(serializers.ModelSerializer):
             "habilidades_destacadas",
             "puede_publicar_actividades",
             "fecha_registro",
+            "estado_verificacion",
         ]
         read_only_fields = fields
 
@@ -176,6 +192,14 @@ class PerfilConsultaSerializer(serializers.ModelSerializer):
 
     def get_puede_publicar_actividades(self, obj) -> bool:
         return puede_publicar(obj)
+
+    def get_estado_verificacion(self, obj):
+        if not obj.verificacion_publicador:
+            return None
+        return {
+            "estado": obj.verificacion_publicador.estado,
+            "observacion": obj.verificacion_publicador.revision_admin.observacion if obj.verificacion_publicador.revision_admin else ""
+        }
 
 class PerfilUpdateSerializer(serializers.Serializer):
     nombre_mostrar = serializers.CharField(max_length=100, required=False)
@@ -200,6 +224,15 @@ class PerfilUpdateSerializer(serializers.Serializer):
         except DjangoValidationError as exc:
             raise serializers.ValidationError(exc.messages) from exc
         return normalizado
+
+    def validate_fecha_nacimiento(self, value):
+        try:
+            edad = calcular_edad(value)
+            if edad is not None and edad < 18:
+                raise serializers.ValidationError("Debes ser mayor de 18 años.")
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages)
+        return value
 
 class HabilidadesUpdateSerializer(serializers.Serializer):
     habilidades = TaxonomiaRefSerializer(many=True, max_length=MAX_HABILIDADES_USUARIO,)
@@ -272,6 +305,9 @@ class UbicacionSerializer(serializers.Serializer):
     direccion_privada = serializers.CharField(max_length=255)
     geo_exacta = PuntoGeoJSONSerializer()
 
+    def validate_comuna(self, value):
+        return normalizar_comuna(value)
+
 class CreadorSerializer(serializers.Serializer):
     usuario_id = serializers.CharField(read_only=True)
     nombre_mostrar = serializers.CharField(read_only=True)
@@ -307,6 +343,19 @@ class ActividadSerializer(serializers.Serializer):
                 raise serializers.ValidationError({"ubicacion": "Coordenadas geográficas fuera de rango."})
                 
         return attrs
+
+    def to_representation(self, instance):
+        ret = super().to_representation(instance)
+        request = self.context.get("request")
+        
+        if request:
+            url_name = getattr(request.resolver_match, "url_name", "")
+            # IMPORTANTE: Aquí debe estar "actividades-cercanas"
+            if url_name in ("actividades-list-create", "actividades-cercanas"):
+                if ret.get("ubicacion"):
+                    ret["ubicacion"].pop("geo_exacta", None)
+                    ret["ubicacion"].pop("direccion_privada", None)
+        return ret
 
 
 class ProximidadSerializer(serializers.Serializer):
@@ -358,3 +407,42 @@ class TaxonomiaFiltroSerializer(serializers.Serializer):
     tipo = serializers.ChoiceField(choices=Taxonomia.Tipo.choices, required=False)
     q = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
     search = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
+
+
+class ActividadUpdateSerializer(serializers.Serializer):
+    titulo = serializers.CharField(max_length=150, required=False)
+    descripcion = serializers.CharField(required=False)
+    horario = HorarioSerializer(required=False)
+    estado = serializers.ChoiceField(choices=[Actividad.Estado.CANCELADA], required=False)
+
+    def validate(self, attrs):
+        horario = attrs.get('horario')
+        if horario and horario['inicio'] and horario['fin']:
+            if horario['fin'] <= horario['inicio']:
+                raise serializers.ValidationError({"horario": "La fecha/hora de término debe ser posterior al inicio."})
+        return attrs
+
+
+class ActividadResumenConsultaSerializer(serializers.Serializer):
+    titulo = serializers.CharField(read_only=True)
+    fecha_inicio = serializers.DateTimeField(read_only=True)
+    comuna = serializers.CharField(read_only=True)
+    portada = serializers.SerializerMethodField()
+
+    def get_portada(self, obj) -> str | None:
+        public_id = getattr(obj, "imagen_portada_public_id", "") or ""
+        if not public_id:
+            return None
+        return cloudinary.utils.cloudinary_url(public_id, secure=True)[0]
+
+
+class MiInscripcionSerializer(serializers.Serializer):
+    id = serializers.CharField(read_only=True, source="pk")
+    actividad_id = serializers.SerializerMethodField()
+    estado = serializers.CharField(read_only=True)
+    fecha_inscripcion = serializers.DateTimeField(read_only=True)
+    fecha_cancelacion = serializers.DateTimeField(read_only=True, allow_null=True)
+    actividad_resumen = ActividadResumenConsultaSerializer(read_only=True)
+
+    def get_actividad_id(self, obj) -> str:
+        return str(obj.actividad_id)

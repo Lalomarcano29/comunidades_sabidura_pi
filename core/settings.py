@@ -172,4 +172,13 @@ SPECTACULAR_SETTINGS = {
     # Habilita el botón verde "Authorize" en Swagger para inyectar el token
     'SECURITY': [{'bearerAuth': []}],
     'COMPONENT_SPLIT_REQUEST': True,
+    'APPEND_COMPONENTS': {
+        'securitySchemes': {
+            'bearerAuth': {
+                'type': 'http',
+                'scheme': 'bearer',
+                'bearerFormat': 'JWT',
+            }
+        }
+    }
 }

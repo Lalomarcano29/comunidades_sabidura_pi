@@ -1,0 +1,50 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Función de ayuda para validar que el usuario inició sesión
+    function isAuth() {
+      return request.auth != null;
+    }
+
+    match /actividades/{actividadId} {
+      // Leer los datos base de la sala: permitimos a autenticados.
+      // Escritura del documento base y subcolección de miembros: solo backend (Admin SDK).
+      allow read: if isAuth();
+      allow write: if false;
+
+      match /miembros/{uid} {
+        allow read: if isAuth();
+        allow write: if false;
+      }
+
+      match /mensajes/{mensajeId} {
+        // LEER: Solo si existe en la colección de miembros o si es el organizador
+        allow read: if isAuth() && (
+          exists(/databases/$(database)/documents/actividades/$(actividadId)/miembros/$(request.auth.uid)) ||
+          get(/databases/$(database)/documents/actividades/$(actividadId)).data.creador_firebase_uid == request.auth.uid
+        );
+
+        // CREAR: Miembro u organizador, el autor_uid no se puede falsificar, texto entre 1-1000 char, y actividad publicada
+        allow create: if isAuth()
+          && request.resource.data.autor_uid == request.auth.uid
+          && request.resource.data.texto.size() > 0
+          && request.resource.data.texto.size() <= 1000
+          && get(/databases/$(database)/documents/actividades/$(actividadId)).data.estado == "publicada"
+          && (
+            exists(/databases/$(database)/documents/actividades/$(actividadId)/miembros/$(request.auth.uid)) ||
+            get(/databases/$(database)/documents/actividades/$(actividadId)).data.creador_firebase_uid == request.auth.uid
+          );
+
+        // ACTUALIZAR/BORRAR: Nadie desde el navegador. La moderación pasará por nuestro backend.
+        allow update, delete: if false;
+      }
+    }
+
+    match /usuarios_notificaciones/{uid}/items/{itemId} {
+      // Cada usuario lee solo sus propias notificaciones
+      allow read: if isAuth() && request.auth.uid == uid;
+      allow write: if false;
+    }
+  }
+}
