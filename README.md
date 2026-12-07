@@ -93,3 +93,13 @@ comunidades_sabiduria_pi/
 
 ```markdown
 **Nota:** Los archivos de configuración que contienen credenciales y datos sensibles se mantienen fuera del control de versiones.
+
+## Documentación
+
+La documentación del proyecto se organiza en los siguientes apartados:
+
+- [Instalación](docs/instalacion.md): instrucciones para preparar e instalar el entorno de desarrollo.
+- [Configuración](docs/configuracion.md): configuración de variables de entorno y servicios externos.
+- [Guía de usuario](docs/guia_usuario.md): instrucciones para utilizar las funcionalidades de la plataforma.
+- [Documentación de QA](docs/qa/ejecucion.md): registro de ejecución de pruebas y validaciones.
+- [Hallazgos de QA](docs/qa/hallazgos.md): incidencias identificadas durante las pruebas.
