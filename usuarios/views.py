@@ -16,7 +16,7 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
-from rest_framework.views import APIView
+from rest_framework.views import APIView, exception_handler as drf_exception_handler
 from rest_framework.exceptions import Throttled
 
 from .authentication import FirebaseTokenSinPerfil
@@ -58,8 +58,10 @@ from .serializers import (
 from .services import (
     ActividadNoDisponible,
     ArchivoInvalido,
+    ArchivosInvalidos,
     CredencialesInvalidas,
     DemasiadosIntentos,
+    ErrorAlmacenamiento,
     ErrorServicio,
     InscripcionNoEncontrada,
     ServicioAutenticacionNoDisponible,
@@ -73,7 +75,9 @@ from .services import (
     iniciar_sesion_firebase,
     inscribir,
     sincronizar_sala_chat_actividad,
-    subir_documento,
+    eliminar_documentos,
+    eliminar_imagen,
+    subir_documentos,
     subir_imagen,
     _coleccion_actividades,
 )
@@ -88,6 +92,24 @@ RESPUESTAS_HTTP_COMUNES = {
     429: OpenApiResponse(description="429 Too Many Requests: Límite de peticiones excedido."),
     500: OpenApiResponse(description="500 Internal Server Error: Error interno no controlado en el servidor."),
 }
+
+
+RESPUESTA_415_MULTIPART = OpenApiResponse(
+    description="415 Unsupported Media Type: La solicitud debe enviarse como multipart/form-data."
+)
+RESPUESTA_502_ALMACENAMIENTO = OpenApiResponse(
+    description="502 Bad Gateway: El servicio de almacenamiento (Cloudinary) no está disponible o falló. "
+    "No se ha podido guardado; puede reintentar."
+)
+_AYUDA_IMAGEN = "Imagen JPG, PNG o WEBP (máx. 5 MB). Se valida el contenido real, no solo la extensión."
+_AYUDA_DOCUMENTO = "Archivo JPG, PNG, WEBP o PDF (máx. 10 MB). Se valida el contenido real, no solo la extensión."
+
+
+def manejador_excepciones(exc, context):
+    """EXCEPTION_HANDLER de DRF. Red de seguridad: fallos del almacenamiento externo responden 502, no 500."""
+    if isinstance(exc, ErrorAlmacenamiento):
+        return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+    return drf_exception_handler(exc, context)
 
 
 def respuestas_http(especificas=None):
@@ -127,6 +149,18 @@ def guardar_usuario_o_responder(
     if mensaje:
         datos = {**datos, "mensaje": mensaje}
     return Response(datos, status=status_code)
+
+
+def guardar_usuario_o_limpiar_documentos(usuario: Usuario, subidos: dict, mensaje: str) -> Response:
+    """Guarda al usuario; si no se pudo, borra de Cloudinary los documentos recién subidos."""
+    try:
+        respuesta = guardar_usuario_o_responder(usuario, mensaje=mensaje)
+    except Exception:
+        eliminar_documentos(subidos.values())
+        raise
+    if respuesta.status_code >= 400:
+        eliminar_documentos(subidos.values())
+    return respuesta
 
 
 def construir_submodelos_registro(data: dict) -> tuple[DatosPersona | None, DatosEntidad | None]:
@@ -387,17 +421,19 @@ class PerfilFotoView(APIView):
 
     @extend_schema(
         summary="Actualizar fotografía de perfil",
-        description="Sube una imagen en multipart/form-data ('foto' o 'imagen') a Cloudinary y actualiza el perfil.",
+        description=(
+            "Sube una imagen en multipart/form-data (campo 'foto' o 'imagen') a Cloudinary y actualiza el perfil. "
+            "Formatos: JPG, PNG o WEBP, máx. 5 MB. Se valida el contenido real del archivo, no solo la extensión."
+        ),
         request=inline_serializer(
             name="FotoUploadRequest",
-            fields={"foto": serializers.ImageField(required=True, help_text="Archivo de imagen (jpg, png, webp)")},
+            fields={"foto": serializers.ImageField(required=True, help_text=_AYUDA_IMAGEN)},
         ),
         responses=respuestas_http({
             200: PerfilConsultaSerializer,
-            400: OpenApiResponse(description="400 Bad Request: Archivo faltante o rechazado por validación."),
-            415: OpenApiResponse(description="415 Unsupported Media Type: Se requiere multipart/form-data o archivo de imagen válido."),
-            422: OpenApiResponse(description="422 Unprocessable Content: Imagen inválida o corrupta."),
-            502: OpenApiResponse(description="502 Bad Gateway: Error al comunicarse con el servicio de almacenamiento (Cloudinary)."),
+            400: OpenApiResponse(description="400 Bad Request: Archivo faltante, con extensión o tipo no permitido, de más de 5 MB, dañado o cuyo contenido real no es una imagen JPG, PNG o WEBP."),
+            415: RESPUESTA_415_MULTIPART,
+            502: RESPUESTA_502_ALMACENAMIENTO,
         }),
     )
     def post(self, request):
@@ -411,7 +447,14 @@ class PerfilFotoView(APIView):
             return Response({"foto": [str(exc)]}, status=status.HTTP_400_BAD_REQUEST)
 
         request.user.foto_perfil = imagen_embebida
-        return guardar_usuario_o_responder(request.user)
+        try:
+            respuesta = guardar_usuario_o_responder(request.user)
+        except Exception:
+            eliminar_imagen(imagen_embebida)
+            raise
+        if respuesta.status_code >= 400:
+            eliminar_imagen(imagen_embebida)  # no dejar la imagen huérfana en Cloudinary
+        return respuesta
 
 
 def _normalizar_busqueda(texto: str) -> str:
@@ -663,16 +706,20 @@ class ActividadFotoView(APIView):
 
     @extend_schema(
         summary="Subir portada de actividad",
-        description="Adjunta una imagen a una actividad. Debes ser el creador de la misma.",
+        description=(
+            "Adjunta una imagen de portada a una actividad. Debes ser el creador de la misma. "
+            "Formatos: JPG, PNG o WEBP, máx. 5 MB. Se valida el contenido real del archivo, no solo la extensión."
+        ),
         request=inline_serializer(
             name="PortadaUploadRequest",
-            fields={"foto": serializers.ImageField(required=True, help_text="Archivo de imagen (jpg, png, webp)")},
+            fields={"foto": serializers.ImageField(required=True, help_text=_AYUDA_IMAGEN)},
         ),
         responses=respuestas_http({
             200: ActividadSerializer,
-            400: OpenApiResponse(description="400 Bad Request: Archivo faltante o rechazado."),
+            400: OpenApiResponse(description="400 Bad Request: Archivo faltante, con extensión o tipo no permitido, de más de 5 MB, dañado o cuyo contenido real no es una imagen JPG, PNG o WEBP."),
             404: OpenApiResponse(description="404 Not Found: Actividad no encontrada o no te pertenece."),
-            415: OpenApiResponse(description="415 Unsupported Media Type."),
+            415: RESPUESTA_415_MULTIPART,
+            502: RESPUESTA_502_ALMACENAMIENTO,
         }),
     )
     def post(self, request, actividad_id):
@@ -695,7 +742,11 @@ class ActividadFotoView(APIView):
             return Response({"foto": [str(exc)]}, status=status.HTTP_400_BAD_REQUEST)
 
         actividad.imagen_portada = imagen_embebida
-        actividad.save()
+        try:
+            actividad.save()
+        except Exception:
+            eliminar_imagen(imagen_embebida)  # no dejar la imagen huérfana en Cloudinary
+            raise
         return Response(ActividadSerializer(actividad, context={"request": request}).data, status=status.HTTP_200_OK)
 
 
@@ -705,19 +756,25 @@ class DocumentosEntidadView(APIView):
 
     @extend_schema(
         summary="Subir documentos de empresa/institución",
-        description="Sube los 4 archivos obligatorios para verificar la organización. El estado pasará a Pendiente.",
+        description=(
+            "Sube los 4 archivos obligatorios para verificar la organización. El estado pasará a Pendiente. "
+            "La solicitud es todo o nada: se validan los 4 documentos antes de subir cualquiera y, si falta o falla "
+            "alguno, no se guarda ninguno y el estado no cambia. Formatos: JPG, PNG, WEBP o PDF, máx. 10 MB c/u."
+        ),
         request=inline_serializer(
             name="DocumentosUploadRequest",
             fields={
-                "erut": serializers.FileField(required=True),
-                "documento_representacion": serializers.FileField(required=True),
-                "cedula_anverso": serializers.FileField(required=True),
-                "cedula_reverso": serializers.FileField(required=True),
+                "erut": serializers.FileField(required=True, help_text=_AYUDA_DOCUMENTO),
+                "documento_representacion": serializers.FileField(required=True, help_text=_AYUDA_DOCUMENTO),
+                "cedula_anverso": serializers.FileField(required=True, help_text=_AYUDA_DOCUMENTO),
+                "cedula_reverso": serializers.FileField(required=True, help_text=_AYUDA_DOCUMENTO),
             },
         ),
         responses=respuestas_http({
             200: PerfilConsultaSerializer,
-            400: OpenApiResponse(description="400 Bad Request: Faltan archivos obligatorios, son inválidos o la organización ya está verificada."),
+            400: OpenApiResponse(description="400 Bad Request: Falta alguno de los 4 documentos, algún archivo es inválido (formato, contenido real o tamaño) o la organización ya está verificada. El detalle viene por campo, p. ej. {\"erut\": \"mensaje\"}."),
+            415: RESPUESTA_415_MULTIPART,
+            502: RESPUESTA_502_ALMACENAMIENTO,
         }),
     )
     def post(self, request):
@@ -744,22 +801,21 @@ class DocumentosEntidadView(APIView):
         elif not usuario.verificacion_publicador.documentos:
             usuario.verificacion_publicador.documentos = DocumentosVerificacion()
 
-        errores = {}
-        for campo in campos_requeridos:
-            try:
-                doc = subir_documento(request.FILES[campo], carpeta="verificaciones")
-                setattr(usuario.verificacion_publicador.documentos, campo, doc)
-            except ArchivoInvalido as exc:
-                errores[campo] = str(exc)
+        try:
+            subidos = subir_documentos(
+                {campo: request.FILES[campo] for campo in campos_requeridos}, carpeta="verificaciones"
+            )
+        except ArchivosInvalidos as exc:
+            return Response(exc.errores, status=status.HTTP_400_BAD_REQUEST)
 
-        if errores:
-            return Response(errores, status=status.HTTP_400_BAD_REQUEST)
+        for campo, doc in subidos.items():
+            setattr(usuario.verificacion_publicador.documentos, campo, doc)
 
         usuario.verificacion_publicador.estado = VerificacionPublicador.Estado.PENDIENTE
         usuario.verificacion_publicador.fecha_solicitud = timezone.now()
 
         mensaje_exito = "Sus documentos están siendo revisados le avisaremos apenas el proceso quede ok."
-        return guardar_usuario_o_responder(usuario, mensaje=mensaje_exito)
+        return guardar_usuario_o_limpiar_documentos(usuario, subidos, mensaje_exito)
 
 
 class SolicitudVerificacionPersonaView(APIView):
@@ -768,19 +824,25 @@ class SolicitudVerificacionPersonaView(APIView):
 
     @extend_schema(
         summary="Solicitar permiso de publicador (Persona)",
-        description="Envía RUT y fotos de carnet para verificar identidad.",
+        description=(
+            "Envía RUT y fotos de carnet (anverso y reverso) para verificar identidad. Ambas imágenes son "
+            "obligatorias: sin ellas, o si alguna es inválida, no se guarda nada. "
+            "Formatos: JPG, PNG, WEBP o PDF, máx. 10 MB c/u."
+        ),
         request=inline_serializer(
             name="SolicitudVerificacionPersonaRequest",
             fields={
                 "rut_numero": serializers.IntegerField(required=True),
                 "rut_dv": serializers.CharField(required=True),
-                "cedula_anverso": serializers.FileField(required=True),
-                "cedula_reverso": serializers.FileField(required=True),
+                "cedula_anverso": serializers.FileField(required=True, help_text=_AYUDA_DOCUMENTO),
+                "cedula_reverso": serializers.FileField(required=True, help_text=_AYUDA_DOCUMENTO),
             },
         ),
         responses=respuestas_http({
             200: PerfilConsultaSerializer,
-            400: OpenApiResponse(description="400 Bad Request: Archivos o RUT inválidos."),
+            400: OpenApiResponse(description="400 Bad Request: RUT inválido, falta el anverso o el reverso del carnet, algún archivo es inválido (formato, contenido real o tamaño) o el perfil ya está verificado. Errores de archivo en {\"cedula\": [mensajes]}."),
+            415: RESPUESTA_415_MULTIPART,
+            502: RESPUESTA_502_ALMACENAMIENTO,
         }),
     )
     def post(self, request):
@@ -792,17 +854,24 @@ class SolicitudVerificacionPersonaView(APIView):
             return Response({"detail": "Tu perfil ya está verificado."}, status=status.HTTP_400_BAD_REQUEST)
 
         serializer = SolicitudVerificacionPersonaSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+        errores = {} if serializer.is_valid() else dict(serializer.errors)
+        if "cedula_anverso" not in request.FILES or "cedula_reverso" not in request.FILES:
+            errores["cedula"] = ["Debes adjuntar el anverso y reverso del carnet."]
+        if errores:  # RUT y documentos se reportan juntos
+            return Response(errores, status=status.HTTP_400_BAD_REQUEST)
         datos = serializer.validated_data
 
-        if "cedula_anverso" not in request.FILES or "cedula_reverso" not in request.FILES:
-            return Response({"cedula": ["Debes adjuntar el anverso y reverso del carnet."]}, status=status.HTTP_400_BAD_REQUEST)
-
+        etiquetas = {"cedula_anverso": "Anverso", "cedula_reverso": "Reverso"}
         try:
-            anverso = subir_documento(request.FILES["cedula_anverso"], carpeta="verificaciones")
-            reverso = subir_documento(request.FILES["cedula_reverso"], carpeta="verificaciones")
-        except ArchivoInvalido as exc:
-            return Response({"cedula": [str(exc)]}, status=status.HTTP_400_BAD_REQUEST)
+            subidos = subir_documentos(
+                {campo: request.FILES[campo] for campo in etiquetas}, carpeta="verificaciones"
+            )
+        except ArchivosInvalidos as exc:
+            return Response(
+                {"cedula": [f"{etiquetas[c]}: {msg}" for c, msg in exc.errores.items()]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        anverso, reverso = subidos["cedula_anverso"], subidos["cedula_reverso"]
 
         if not usuario.verificacion_publicador:
             usuario.verificacion_publicador = VerificacionPublicador(
@@ -818,7 +887,7 @@ class SolicitudVerificacionPersonaView(APIView):
         usuario.verificacion_publicador.fecha_solicitud = timezone.now()
 
         mensaje_exito = "Tus documentos están siendo revisados, te avisaremos apenas el proceso quede ok."
-        return guardar_usuario_o_responder(usuario, mensaje=mensaje_exito)
+        return guardar_usuario_o_limpiar_documentos(usuario, subidos, mensaje_exito)
 
 
 class ActividadDetalleView(APIView):

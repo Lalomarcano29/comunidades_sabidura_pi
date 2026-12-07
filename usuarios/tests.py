@@ -1,3 +1,4 @@
+import io
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
@@ -5,11 +6,14 @@ import os
 import unittest
 from unittest.mock import patch, MagicMock
 import time
-from django.test import TransactionTestCase, override_settings
+import cloudinary.exceptions
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from django.core.cache import cache
 from rest_framework import status
+from PIL import Image
 from rest_framework.test import APIClient
 
 from usuarios.authentication import IdentidadFirebase
@@ -21,6 +25,7 @@ from usuarios.models import (
     Cupos,
     DatosEntidad,
     DatosPersona,
+    DocumentoPrivado,
     Horario,
     Inscripcion,
     TaxonomiaRef,
@@ -30,12 +35,19 @@ from usuarios.models import (
     PuntoGeoJSON,
 )
 from usuarios.services import (
+    ArchivoInvalido,
+    ArchivosInvalidos,
+    ErrorAlmacenamiento,
     InscripcionNoEncontrada,
     SinCupos,
     _obtener_db_nativa,
     cancelar_inscripcion,
     crear_indices_nativos,
+    eliminar_documento,
     inscribir,
+    subir_documento,
+    subir_documentos,
+    subir_imagen,
 )
 
 
@@ -963,3 +975,133 @@ class ActividadesCercanasTestCase(TransactionTestCase):
         self.assertEqual(resp.data[0]["titulo"], "Taller Providencia")
         self.assertEqual(resp.data[1]["titulo"], "Taller Lejano")
         self.assertTrue(resp.data[0]["distancia_aprox_km"] < resp.data[1]["distancia_aprox_km"])
+
+
+# SUBIDA DE ARCHIVOS (Cloudinary)
+def _imagen_bytes(formato="JPEG") -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), "red").save(buf, formato)
+    return buf.getvalue()
+
+
+def _archivo_subido(nombre, contenido, tipo):
+    return SimpleUploadedFile(nombre, contenido, content_type=tipo)
+
+
+class ValidacionContenidoRealTestCase(SimpleTestCase):
+    """CP-10b: el contenido real manda, no la extensión ni el Content-Type."""
+
+    @patch("usuarios.services.cloudinary.uploader.upload")
+    def test_texto_con_extension_jpg_se_rechaza_sin_llamar_a_cloudinary(self, mock_upload):
+        with self.assertRaises(ArchivoInvalido):
+            subir_imagen(_archivo_subido("foto.jpg", b"esto es texto", "image/jpeg"))
+        mock_upload.assert_not_called()
+
+    @patch("usuarios.services.cloudinary.uploader.upload")
+    def test_extension_no_coincide_con_contenido(self, mock_upload):
+        with self.assertRaises(ArchivoInvalido):
+            subir_imagen(_archivo_subido("foto.jpg", _imagen_bytes("PNG"), "image/jpeg"))
+        mock_upload.assert_not_called()
+
+    @patch("usuarios.services.cloudinary.uploader.upload")
+    def test_imagen_truncada_se_rechaza(self, mock_upload):
+        with self.assertRaises(ArchivoInvalido):
+            subir_imagen(_archivo_subido("foto.jpg", _imagen_bytes()[:60], "image/jpeg"))
+        mock_upload.assert_not_called()
+
+    @patch("usuarios.services.cloudinary.uploader.upload", return_value={"public_id": "perfiles/x"})
+    def test_imagen_valida_pasa(self, mock_upload):
+        self.assertEqual(subir_imagen(_archivo_subido("foto.jpg", _imagen_bytes(), "image/jpeg")).public_id, "perfiles/x")
+
+    @patch("usuarios.services.cloudinary.uploader.upload")
+    def test_texto_como_pdf_se_rechaza(self, mock_upload):
+        with self.assertRaises(ArchivoInvalido):
+            subir_documento(_archivo_subido("doc.pdf", b"no soy pdf", "application/pdf"))
+        mock_upload.assert_not_called()
+
+
+class ErroresCloudinaryTestCase(SimpleTestCase):
+    @patch("usuarios.services.cloudinary.uploader.upload", side_effect=cloudinary.exceptions.BadRequest("Invalid image file"))
+    def test_bad_request_de_cloudinary_es_archivo_invalido(self, _):
+        with self.assertRaises(ArchivoInvalido):
+            subir_imagen(_archivo_subido("foto.jpg", _imagen_bytes(), "image/jpeg"))
+
+    @patch("usuarios.services.cloudinary.uploader.upload", side_effect=cloudinary.exceptions.AuthorizationRequired("key"))
+    def test_error_de_credenciales_es_error_de_almacenamiento(self, _):
+        with self.assertRaises(ErrorAlmacenamiento):
+            subir_imagen(_archivo_subido("foto.jpg", _imagen_bytes(), "image/jpeg"))
+
+    @patch("usuarios.services.cloudinary.uploader.upload", side_effect=ConnectionError("sin red"))
+    def test_error_de_red_es_error_de_almacenamiento(self, _):
+        with self.assertRaises(ErrorAlmacenamiento):
+            subir_imagen(_archivo_subido("foto.jpg", _imagen_bytes(), "image/jpeg"))
+
+
+
+class SubidaDocumentosTodoONadaTestCase(SimpleTestCase):
+    """Un lote de documentos se sube completo o no se deja nada en Cloudinary."""
+
+    def _lote(self, **extra):
+        lote = {
+            "cedula_anverso": _archivo_subido("a.jpg", _imagen_bytes(), "image/jpeg"),
+            "cedula_reverso": _archivo_subido("b.jpg", _imagen_bytes(), "image/jpeg"),
+        }
+        lote.update(extra)
+        return lote
+
+    @patch("usuarios.services.cloudinary.uploader.destroy")
+    @patch("usuarios.services.cloudinary.uploader.upload")
+    def test_un_documento_invalido_no_sube_ninguno_y_reporta_por_campo(self, mock_upload, mock_destroy):
+        lote = self._lote(cedula_reverso=_archivo_subido("b.jpg", b"texto", "image/jpeg"))
+        with self.assertRaises(ArchivosInvalidos) as ctx:
+            subir_documentos(lote)
+        self.assertEqual(list(ctx.exception.errores), ["cedula_reverso"])
+        mock_upload.assert_not_called()
+        mock_destroy.assert_not_called()
+
+    @patch("usuarios.services.cloudinary.uploader.destroy")
+    @patch("usuarios.services.cloudinary.uploader.upload")
+    def test_se_reportan_todos_los_campos_invalidos_juntos(self, mock_upload, _):
+        lote = {
+            "erut": _archivo_subido("a.jpg", b"x", "image/jpeg"),
+            "cedula_anverso": _archivo_subido("b.pdf", b"y", "application/pdf"),
+        }
+        with self.assertRaises(ArchivosInvalidos) as ctx:
+            subir_documentos(lote)
+        self.assertEqual(set(ctx.exception.errores), {"erut", "cedula_anverso"})
+        mock_upload.assert_not_called()
+
+    @patch("usuarios.services.cloudinary.uploader.destroy")
+    @patch(
+        "usuarios.services.cloudinary.uploader.upload",
+        side_effect=[{"public_id": "verificaciones/1", "format": "jpg"}, ConnectionError("sin red")],
+    )
+    def test_si_falla_el_segundo_se_borra_el_primero(self, _, mock_destroy):
+        with self.assertRaises(ErrorAlmacenamiento):
+            subir_documentos(self._lote())
+        mock_destroy.assert_called_once()
+        self.assertEqual(mock_destroy.call_args.args[0], "verificaciones/1")
+        self.assertEqual(mock_destroy.call_args.kwargs["type"], "authenticated")
+
+    @patch("usuarios.services.cloudinary.uploader.destroy")
+    @patch(
+        "usuarios.services.cloudinary.uploader.upload",
+        side_effect=[
+            {"public_id": "verificaciones/1", "format": "jpg"},
+            cloudinary.exceptions.BadRequest("Invalid image file"),
+        ],
+    )
+    def test_si_cloudinary_rechaza_el_segundo_se_borra_el_primero_y_es_400(self, _, mock_destroy):
+        with self.assertRaises(ArchivosInvalidos) as ctx:
+            subir_documentos(self._lote())
+        self.assertEqual(list(ctx.exception.errores), ["cedula_reverso"])
+        mock_destroy.assert_called_once()
+
+    @patch("usuarios.services.cloudinary.uploader.upload", return_value={"public_id": "v/1", "format": "jpg"})
+    def test_lote_valido_devuelve_todos(self, _):
+        subidos = subir_documentos(self._lote())
+        self.assertEqual(set(subidos), {"cedula_anverso", "cedula_reverso"})
+
+    @patch("usuarios.services.cloudinary.uploader.destroy", side_effect=RuntimeError("caído"))
+    def test_eliminar_documento_nunca_lanza(self, _):
+        eliminar_documento(DocumentoPrivado(public_id="v/1", resource_type="image", formato="jpg"))

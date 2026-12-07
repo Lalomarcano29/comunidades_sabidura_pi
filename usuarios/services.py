@@ -4,6 +4,7 @@ import os
 import time
 from functools import lru_cache
 import cloudinary
+import cloudinary.exceptions
 import cloudinary.uploader
 import cloudinary.utils
 import firebase_admin
@@ -18,6 +19,7 @@ from firebase_admin.exceptions import FirebaseError
 from pymongo import MongoClient
 from pymongo.errors import PyMongoError, DuplicateKeyError
 from bson.objectid import ObjectId
+from PIL import Image, UnidentifiedImageError
 from .models import (
     Actividad,
     ActividadResumen,
@@ -70,11 +72,26 @@ class InscripcionNoEncontrada(ErrorServicio):
 class ArchivoInvalido(ErrorServicio):
     pass
 
+
+class ArchivosInvalidos(ArchivoInvalido):
+    """Uno o más archivos de un lote fueron rechazados. `errores` = {campo: mensaje}."""
+
+    def __init__(self, errores: dict[str, str]):
+        self.errores = errores
+        super().__init__("; ".join(errores.values()))
+
+
+class ErrorAlmacenamiento(ErrorServicio):
+    """Cloudinary no está disponible o falló por causas ajenas al archivo (-> 502)."""
+
+
 class CredencialesInvalidas(ErrorServicio):
     """Correo/contraseña incorrectos. Mensaje deliberadamente genérico."""
 
+
 class DemasiadosIntentos(ErrorServicio):
     """Firebase bloqueó temporalmente los intentos de inicio de sesión."""
+
 
 class ServicioAutenticacionNoDisponible(ErrorServicio):
     """No se pudo contactar o configurar Firebase Auth."""
@@ -287,6 +304,56 @@ def _configurar_cloudinary() -> None:
         )
 
 
+_TIPO_POR_EXTENSION = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".pdf": "application/pdf",
+}
+
+
+def _detectar_tipo_real(archivo) -> str | None:
+    """Detecta el tipo por firma (magic bytes), ignorando nombre y Content-Type del cliente."""
+    archivo.seek(0)
+    cabecera = archivo.read(12)
+    archivo.seek(0)
+    if cabecera.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if cabecera.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if cabecera[:4] == b"RIFF" and cabecera[8:12] == b"WEBP":
+        return "image/webp"
+    if cabecera.startswith(b"%PDF-"):
+        return "application/pdf"
+    return None
+
+
+def _verificar_imagen_decodificable(archivo) -> None:
+    """Descarta imágenes corruptas o truncadas antes de gastar una llamada a Cloudinary."""
+    try:
+        with Image.open(archivo) as img:
+            img.verify()
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, SyntaxError, ValueError) as exc:
+        raise ArchivoInvalido("La imagen está dañada o no se pudo leer.") from exc
+    finally:
+        archivo.seek(0)
+
+
+def _subir_a_cloudinary(archivo, **opciones):
+    """Envuelve uploader.upload traduciendo sus errores a excepciones de negocio."""
+    try:
+        return cloudinary.uploader.upload(archivo, **opciones)
+    except cloudinary.exceptions.BadRequest as exc:
+        # 400 de Cloudinary: archivo rechazado (formato no permitido, imagen inválida...).
+        logger.warning("Cloudinary rechazó el archivo: %s", exc)
+        raise ArchivoInvalido("El servicio de imágenes rechazó el archivo. Verifica que sea válido.") from exc
+    except Exception as exc:
+        # Credenciales, rate limit, 5xx, timeouts, red... no es culpa del usuario.
+        logger.exception("Fallo al subir a Cloudinary")
+        raise ErrorAlmacenamiento("No fue posible guardar el archivo. Intenta nuevamente más tarde.") from exc
+
+
 def _validar_archivo(
     archivo,
     tipos_mime: set[str],
@@ -311,6 +378,15 @@ def _validar_archivo(
     if tamano <= 0 or tamano > tamano_max:
         raise ArchivoInvalido("El tamaño del archivo no es válido o supera el máximo permitido.")
 
+    # El nombre y el Content-Type los controla el cliente: se verifica el contenido real.
+    tipo_real = _detectar_tipo_real(archivo)
+    if tipo_real is None or tipo_real not in tipos_mime:
+        raise ArchivoInvalido("El contenido del archivo no corresponde a un formato permitido.")
+    if _TIPO_POR_EXTENSION[extension] != tipo_real:
+        raise ArchivoInvalido("La extensión del archivo no coincide con su contenido.")
+    if tipo_real != "application/pdf":
+        _verificar_imagen_decodificable(archivo)
+
     return extension
 
 
@@ -318,7 +394,7 @@ def subir_imagen(archivo, carpeta: str = "actividades") -> Imagen:
     """Sube una imagen pública y devuelve el embebido Imagen (solo public_id)."""
     _validar_archivo(archivo, _TIPOS_IMAGEN, _EXTENSIONES_IMAGEN, _TAMANO_MAX_IMAGEN)
     _configurar_cloudinary()
-    resultado = cloudinary.uploader.upload(
+    resultado = _subir_a_cloudinary(
         archivo,
         folder=carpeta,
         resource_type="image",
@@ -328,16 +404,17 @@ def subir_imagen(archivo, carpeta: str = "actividades") -> Imagen:
     return Imagen(public_id=resultado["public_id"])
 
 
-def subir_documento(archivo, carpeta: str = "verificaciones") -> DocumentoPrivado:
-    """Sube un documento sensible como type='authenticated' con formatos estrictos."""
-    extension = _validar_archivo(
-        archivo, _TIPOS_DOCUMENTO, _EXTENSIONES_DOCUMENTO, _TAMANO_MAX_DOCUMENTO
-    )
+def _validar_documento(archivo) -> str:
+    return _validar_archivo(archivo, _TIPOS_DOCUMENTO, _EXTENSIONES_DOCUMENTO, _TAMANO_MAX_DOCUMENTO)
+
+
+def _enviar_documento(archivo, extension: str, carpeta: str) -> DocumentoPrivado:
+    """Sube un documento ya validado como type='authenticated' con formatos estrictos."""
     _configurar_cloudinary()
     es_pdf = extension == ".pdf"
     recurso_cloudinary = "raw" if es_pdf else "image"
 
-    resultado = cloudinary.uploader.upload(
+    resultado = _subir_a_cloudinary(
         archivo,
         folder=carpeta,
         resource_type=recurso_cloudinary,
@@ -354,6 +431,68 @@ def subir_documento(archivo, carpeta: str = "verificaciones") -> DocumentoPrivad
         ),
         formato=formato,
     )
+
+
+def subir_documento(archivo, carpeta: str = "verificaciones") -> DocumentoPrivado:
+    """Valida y sube un único documento sensible."""
+    return _enviar_documento(archivo, _validar_documento(archivo), carpeta)
+
+
+def subir_documentos(archivos: dict, carpeta: str = "verificaciones") -> dict[str, DocumentoPrivado]:
+    """
+    Sube varios documentos como una unidad (todo o nada).
+
+    1. Valida TODOS antes de subir cualquiera; reporta los errores de cada campo juntos.
+    2. Si algo falla durante la subida, borra de Cloudinary lo ya subido y relanza.
+    """
+    errores, extensiones = {}, {}
+    for campo, archivo in archivos.items():
+        try:
+            extensiones[campo] = _validar_documento(archivo)
+        except ArchivoInvalido as exc:
+            errores[campo] = str(exc)
+    if errores:
+        raise ArchivosInvalidos(errores)
+
+    subidos: dict[str, DocumentoPrivado] = {}
+    try:
+        for campo, archivo in archivos.items():
+            subidos[campo] = _enviar_documento(archivo, extensiones[campo], carpeta)
+    except ArchivoInvalido as exc:  # Cloudinary rechazó uno: se atribuye al campo
+        eliminar_documentos(subidos.values())
+        raise ArchivosInvalidos({campo: str(exc)}) from exc
+    except Exception:
+        eliminar_documentos(subidos.values())
+        raise
+    return subidos
+
+
+def eliminar_documento(documento: DocumentoPrivado) -> None:
+    """Borra un documento privado de Cloudinary. Mejor esfuerzo: nunca lanza."""
+    try:
+        _configurar_cloudinary()
+        cloudinary.uploader.destroy(
+            documento.public_id,
+            resource_type=documento.resource_type,
+            type="authenticated",
+            invalidate=True,
+        )
+    except Exception:
+        logger.exception("No se pudo eliminar documento huérfano en Cloudinary: %s", documento.public_id)
+
+
+def eliminar_documentos(documentos) -> None:
+    for documento in list(documentos):
+        eliminar_documento(documento)
+
+
+def eliminar_imagen(imagen: Imagen) -> None:
+    """Borra una imagen pública de Cloudinary. Mejor esfuerzo: nunca lanza."""
+    try:
+        _configurar_cloudinary()
+        cloudinary.uploader.destroy(imagen.public_id, resource_type="image", type="upload", invalidate=True)
+    except Exception:
+        logger.exception("No se pudo eliminar imagen huérfana en Cloudinary: %s", imagen.public_id)
 
 
 def generar_url_firmada(documento: DocumentoPrivado, segundos: int = 300) -> str:
