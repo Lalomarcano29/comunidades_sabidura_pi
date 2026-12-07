@@ -958,6 +958,36 @@
           "response": []
         },
         {
+          "name": "CP-15 Ficha de actividad no visible",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona2}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/6b16ddb21275454b9c7d3261/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "6b16ddb21275454b9c7d3261",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
           "name": "Consultar taxonomías",
           "request": {
             "method": "GET",
@@ -1005,6 +1035,44 @@
             "body": {
               "mode": "raw",
               "raw": "{\n  \"titulo\": \"Charla QA Providencia\",\n  \"descripcion\": \"Actividad de prueba para el plan de QA.\",\n  \"modalidad\": \"presencial\",\n  \"clasificacion\": {\n    \"categoria\": { \"taxonomia_id\": \"{{id_categoria}}\" },\n    \"nivel_esfuerzo\": { \"taxonomia_id\": \"{{id_esfuerzo}}\" }\n  },\n  \"horario\": { \"inicio\": \"2026-12-20T10:00:00-03:00\", \"fin\": \"2026-12-20T12:00:00-03:00\" },\n  \"cupos\": { \"total\": 5 },\n  \"costo\": { \"monto\": 0 },\n  \"ubicacion\": {\n    \"comuna\": \"Providencia\",\n    \"direccion_privada\": \"Av. Prueba 123\",\n    \"geo_exacta\": { \"coordinates\": [-70.6506, -33.4372] }\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/actividades/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "PREP CP-15 actividades de control",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"titulo\": \"CP-15 Bloqueada\",\n  \"descripcion\": \"Actividad de prueba para el plan de QA.\",\n  \"modalidad\": \"presencial\",\n  \"clasificacion\": {\n    \"categoria\": { \"taxonomia_id\": \"{{id_categoria}}\" },\n    \"nivel_esfuerzo\": { \"taxonomia_id\": \"{{id_esfuerzo}}\" }\n  },\n  \"horario\": { \"inicio\": \"2026-12-20T10:00:00-03:00\", \"fin\": \"2026-12-20T12:00:00-03:00\" },\n  \"cupos\": { \"total\": 5 },\n  \"costo\": { \"monto\": 0 },\n  \"ubicacion\": {\n    \"comuna\": \"Providencia\",\n    \"direccion_privada\": \"Av. Prueba 123\",\n    \"geo_exacta\": { \"coordinates\": [-70.6506, -33.4372] }\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -1161,6 +1229,49 @@
                   "key": "comuna",
                   "value": "Santiago"
                 }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-15 Catálogo sin actividades no visibles",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const titulos = pm.response.json().map(a => a.titulo);",
+                  "pm.test(\"Títulos listados: \" + titulos.join(\", \"), () => {});",
+                  "pm.test(\"No aparece ninguna actividad CP-15\", () => pm.expect(titulos.filter(t => t.startsWith(\"CP-15\"))).to.have.length(0));",
+                  "pm.test(\"Control: aparece el Taller de carpintería QA\", () => pm.expect(titulos).to.include(\"Taller de carpintería QA\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona2}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                ""
               ]
             }
           },
