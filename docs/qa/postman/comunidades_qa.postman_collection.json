@@ -503,11 +503,317 @@
     },
     {
       "name": "Perfil",
-      "item": []
+      "item": [
+        {
+          "name": "CP-09 Editar perfil con rol",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PATCH",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"rol\": \"admin\",\n  \"biografia\": \"Perfil de prueba QA\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/perfil/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "perfil",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-10a Foto mayor a 5MB",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "foto",
+                  "type": "file",
+                  "src": [
+                    "/Users/carolinamoralesrojas/Desktop/proyecto-integrado/datos_prueba/grande.png"
+                  ]
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/perfil/foto/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "perfil",
+                "foto",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-10b Archivo falso",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "foto",
+                  "type": "file",
+                  "src": [
+                    "/Users/carolinamoralesrojas/Desktop/proyecto-integrado/datos_prueba/grande.png"
+                  ]
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/perfil/foto/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "perfil",
+                "foto",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Consultar habilidades",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/taxonomias/?tipo=habilidad",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "taxonomias",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "tipo",
+                  "value": "habilidad"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-11a Habilidad válida",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"habilidades\": [ { \"taxonomia_id\": \"6b13235b40cc1fd11a28c104\" } ] }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/perfil/habilidades/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "perfil",
+                "habilidades",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-11b Habilidad Inexistente",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"habilidades\": [ { \"taxonomia_id\": \"000000000000000000000000\" } ] }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/perfil/habilidades/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "perfil",
+                "habilidades",
+                ""
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
     },
     {
       "name": "Actividades",
-      "item": []
+      "item": [
+        {
+          "name": "CP-14 Catálogo sin token",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-16a Ficha con ID mal formado",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/abc123/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "abc123",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-16b Ficha con ID inexistente",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/000000000000000000000000/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "000000000000000000000000",
+                ""
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
     },
     {
       "name": "Inscripciones",
