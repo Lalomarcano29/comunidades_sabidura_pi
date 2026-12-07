@@ -256,7 +256,7 @@ class CuposConcurrencyTestCase(TransactionTestCase):
 
 
 class PermisosInscripcionTestCase(TransactionTestCase):
-    """Pruebas de permisos para inscripción en actividades (HU-021)."""
+    """Pruebas de permisos para inscripción en actividades"""
 
     def setUp(self):
         _obtener_db_nativa.cache_clear()
@@ -328,7 +328,7 @@ class PermisosInscripcionTestCase(TransactionTestCase):
 
 
 class RegistroUsuarioTestCase(TransactionTestCase):
-    """Pruebas de registro de usuarios, rollback en Firebase y reglas de seguridad (HU-001 / HU-039)."""
+    """Pruebas de registro de usuarios, rollback en Firebase y reglas de seguridad"""
 
     def setUp(self):
         _obtener_db_nativa.cache_clear()
@@ -538,8 +538,17 @@ class RegistroUsuarioTestCase(TransactionTestCase):
         )
 
 
+def _contiene_clave(obj, claves) -> bool:
+    """True si alguna clave de `claves` aparece en cualquier nivel de un JSON (dicts/listas)."""
+    if isinstance(obj, dict):
+        return any(k in claves or _contiene_clave(v, claves) for k, v in obj.items())
+    if isinstance(obj, (list, tuple)):
+        return any(_contiene_clave(v, claves) for v in obj)
+    return False
+
+
 class CatalogoFiltrosTestCase(TransactionTestCase):
-    """Pruebas para el catálogo de actividades, filtros por comuna y privacidad (HU-007, HU-018)."""
+    """Pruebas para el catálogo de actividades, filtros por comuna y privacidad"""
 
     def setUp(self):
         _obtener_db_nativa.cache_clear()
@@ -574,7 +583,7 @@ class CatalogoFiltrosTestCase(TransactionTestCase):
     def test_catalogo_filtro_comuna_y_privacidad_coordenadas(self):
         """
         Verifica que la comuna se guarde normalizada, el filtro responda a mayúsculas/minúsculas,
-        y que el catálogo oculte la dirección exacta (HU-018).
+        y que el catálogo muestre comuna y dirección pero nunca coordenadas.
         """
         self.client.force_authenticate(user=self.publicador)
 
@@ -612,6 +621,7 @@ class CatalogoFiltrosTestCase(TransactionTestCase):
         comuna_guardada = resp_crear.data["ubicacion"]["comuna"]
         print(f"-> ¡Éxito! Guardado en base de datos como: '{comuna_guardada}'")
         self.assertEqual(comuna_guardada, "puente alto")
+        self.assertNotIn("geo_exacta", resp_crear.data["ubicacion"], "La respuesta de creación filtró coordenadas.")
 
         # 2. Filtrar catálogo con otra variación de la misma comuna (mayúsculas)
         comuna_busqueda_cruda = "PUENTE ALTO "
@@ -625,12 +635,12 @@ class CatalogoFiltrosTestCase(TransactionTestCase):
         actividad_devuelta = resp_filtro.data[0]
         self.assertEqual(actividad_devuelta["titulo"], "Taller de Prueba")
 
-        # 3. Verificar privacidad (HU-018): ocultar geo_exacta y direccion_privada en el catálogo
+        # 3. Verificar privacidad: el catálogo muestra comuna y dirección, nunca coordenadas
         ubicacion_devuelta = actividad_devuelta["ubicacion"]
-        self.assertIn("comuna", ubicacion_devuelta)
-        self.assertNotIn("geo_exacta", ubicacion_devuelta, "Las coordenadas se filtraron al público.")
-        self.assertNotIn("direccion_privada", ubicacion_devuelta, "La dirección privada se filtró al público.")
-        print(f"\n3. Privacidad verificada: Al catálogo público solo llegó '{ubicacion_devuelta['comuna']}', sin coordenadas ni dirección.")
+        self.assertEqual(ubicacion_devuelta["comuna"], "puente alto")
+        self.assertEqual(ubicacion_devuelta["direccion_privada"], "Calle Falsa 123")
+        self.assertNotIn("geo_exacta", ubicacion_devuelta, "Las coordenadas se filtraron al catálogo.")
+        print(f"\n3. Privacidad verificada: el catálogo devolvió '{ubicacion_devuelta['comuna']}' y su dirección, sin coordenadas.")
 
         # 4. Probar descarte con una comuna diferente
         comuna_descarte = "SANTIAGO"
@@ -640,6 +650,81 @@ class CatalogoFiltrosTestCase(TransactionTestCase):
         self.assertEqual(len(resp_vacio.data), 0, "No debe traer actividades de otras comunas.")
         print(f"-> Actividades devueltas: {len(resp_vacio.data)} (Descarte correcto)")
         print("--- FIN PRUEBA DE COMUNAS ---\n")
+
+    def _crear_actividad_directa(self, titulo, modalidad, ubicacion):
+        ahora = timezone.now()
+        return Actividad.objects.create(
+            titulo=titulo,
+            descripcion="Prueba de privacidad de ubicación",
+            modalidad=modalidad,
+            estado=Actividad.Estado.PUBLICADA,
+            horario=Horario(inicio=ahora + timedelta(days=1), fin=ahora + timedelta(days=1, hours=2)),
+            ubicacion=ubicacion,
+            cupos=Cupos(total=10, disponible=10),
+            costo=Costo(monto=0),
+            clasificacion=Clasificacion(
+                categoria=TaxonomiaRef(taxonomia_id="000000000000000000000001", nombre="Cat"),
+                nivel_esfuerzo=TaxonomiaRef(taxonomia_id="000000000000000000000002", nombre="Esf"),
+            ),
+            creador=Creador(
+                usuario_id=self.publicador.pk, nombre_mostrar="Publicador Test", tipo_cuenta="persona"
+            ),
+        )
+
+    def test_ninguna_respuesta_expone_coordenadas_y_la_ficha_muestra_direccion(self):
+        """Ficha, catálogo y cercanas devuelven comuna y dirección, jamás coordenadas."""
+        crear_indices_nativos()
+        presencial = self._crear_actividad_directa(
+            "Taller de carpintería QA",
+            Actividad.Modalidad.PRESENCIAL,
+            Ubicacion(
+                comuna="Santiago",
+                direccion_privada="Av. Prueba 123",
+                geo_exacta=PuntoGeoJSON(coordinates=[-70.6506, -33.4372]),
+            ),
+        )
+        online = self._crear_actividad_directa("Taller online QA", Actividad.Modalidad.ONLINE, None)
+
+        otro = Usuario.objects.create(
+            firebase_uid="uid_otro_priv",
+            correo="otro@ejemplo.com",
+            tipo_cuenta="persona",
+            nombre_mostrar="Otra Persona",
+            datos_persona=DatosPersona(nombres="Ana", apellidos="Soto", fecha_nacimiento=date(1992, 5, 5)),
+        )
+
+        url_lista = reverse("actividades-list-create")
+        url_ficha = reverse("actividades-detalle", args=[str(presencial.pk)])
+        url_ficha_online = reverse("actividades-detalle", args=[str(online.pk)])
+        url_cercanas = reverse("actividades-cercanas")
+        payload_cercanas = {"latitud": -33.4489, "longitud": -70.6693, "radio_km": 10}
+
+        # El creador y un usuario cualquiera deben ver exactamente lo mismo
+        for usuario in (self.publicador, otro):
+            self.client.force_authenticate(user=usuario)
+            resp_lista = self.client.get(url_lista)
+            resp_ficha = self.client.get(url_ficha)
+            resp_online = self.client.get(url_ficha_online)
+            resp_cercanas = self.client.post(url_cercanas, payload_cercanas, format="json")
+
+            for resp in (resp_lista, resp_ficha, resp_online, resp_cercanas):
+                self.assertEqual(resp.status_code, status.HTTP_200_OK)
+                self.assertFalse(
+                    _contiene_clave(resp.json(), {"geo_exacta", "coordinates"}),
+                    "Una respuesta de la API contiene coordenadas exactas.",
+                )
+
+            # La ficha muestra exactamente comuna y dirección (ni más ni menos)
+            self.assertEqual(
+                resp_ficha.json()["ubicacion"],
+                {"comuna": "Santiago", "direccion_privada": "Av. Prueba 123"},
+            )
+            self.assertIsNone(resp_online.json()["ubicacion"])
+
+            en_lista = next(a for a in resp_lista.json() if a["titulo"] == "Taller de carpintería QA")
+            self.assertEqual(en_lista["ubicacion"], resp_ficha.json()["ubicacion"])
+            en_cercanas = next(a for a in resp_cercanas.json() if a["titulo"] == "Taller de carpintería QA")
+            self.assertEqual(en_cercanas["ubicacion"], resp_ficha.json()["ubicacion"])
 
 
 class RecuperarPasswordTestCase(TransactionTestCase):
@@ -756,7 +841,7 @@ class RecuperarPasswordTestCase(TransactionTestCase):
 
 
 class MisInscripcionesTestCase(TransactionTestCase):
-    """Pruebas para GET /api/inscripciones/mias/ (HU-023)."""
+    """Pruebas para GET /api/inscripciones/mias/."""
 
     def setUp(self):
         _obtener_db_nativa.cache_clear()
@@ -933,7 +1018,7 @@ class ActividadesCercanasTestCase(TransactionTestCase):
         )
 
     def test_geonear_filtra_radio_y_oculta_coordenadas(self):
-        """Verifica que $geoNear filtre por radio, calcule distancia y omita geo_exacta."""
+        """Verifica que $geoNear filtre por radio, calcule distancia y omita geo_exacta (comuna y dirección sí se devuelven)."""
         
         # Búsqueda desde el centro de Santiago con radio de 15 km
         payload = {
@@ -958,7 +1043,8 @@ class ActividadesCercanasTestCase(TransactionTestCase):
         # 3. Validar privacidad (Cache-Control y ocultamiento de geo_exacta)
         self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
         self.assertNotIn("geo_exacta", actividad_devuelta["ubicacion"])
-        self.assertNotIn("direccion_privada", actividad_devuelta["ubicacion"])
+        self.assertEqual(actividad_devuelta["ubicacion"]["direccion_privada"], "Calle Falsa 123")
+        self.assertFalse(_contiene_clave(resp.json(), {"geo_exacta", "coordinates"}))
 
     def test_geonear_ordena_por_proximidad(self):
         """Si el radio es lo suficientemente grande, la más cercana aparece primero."""
@@ -989,7 +1075,7 @@ def _archivo_subido(nombre, contenido, tipo):
 
 
 class ValidacionContenidoRealTestCase(SimpleTestCase):
-    """CP-10b: el contenido real manda, no la extensión ni el Content-Type."""
+    """El contenido real manda, no la extensión ni el Content-Type."""
 
     @patch("usuarios.services.cloudinary.uploader.upload")
     def test_texto_con_extension_jpg_se_rechaza_sin_llamar_a_cloudinary(self, mock_upload):

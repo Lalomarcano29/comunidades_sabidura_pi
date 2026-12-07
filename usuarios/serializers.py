@@ -302,8 +302,16 @@ class PuntoGeoJSONSerializer(serializers.Serializer):
 
 class UbicacionSerializer(serializers.Serializer):
     comuna = serializers.CharField(max_length=100)
-    direccion_privada = serializers.CharField(max_length=255)
-    geo_exacta = PuntoGeoJSONSerializer()
+    direccion_privada = serializers.CharField(
+        max_length=255,
+        help_text="Visible para cualquier usuario autenticado (decisión del equipo, HU-018).",
+    )
+    # write_only: se acepta al crear/editar y se usa solo dentro del backend ($geoNear).
+    # Nunca aparece en una respuesta, ni para el creador.
+    geo_exacta = PuntoGeoJSONSerializer(
+        write_only=True,
+        help_text="[lng, lat]. Solo escritura: las coordenadas exactas nunca se devuelven en la API.",
+    )
 
     def validate_comuna(self, value):
         return normalizar_comuna(value)
@@ -323,7 +331,11 @@ class ActividadSerializer(serializers.Serializer):
     horario = HorarioSerializer()
     cupos = CuposSerializer()
     costo = CostoSerializer(required=False)
-    ubicacion = UbicacionSerializer(required=False, allow_null=True)
+    ubicacion = UbicacionSerializer(
+        required=False,
+        allow_null=True,
+        help_text="{comuna, direccion_privada} en actividades presenciales o mixtas; null si es online.",
+    )
     creador = CreadorSerializer(read_only=True)
     estado = serializers.ChoiceField(choices=Actividad.Estado.choices, read_only=True)
 
@@ -341,20 +353,20 @@ class ActividadSerializer(serializers.Serializer):
             coords = attrs['ubicacion']['geo_exacta']['coordinates']
             if not (-180 <= coords[0] <= 180 and -90 <= coords[1] <= 90):
                 raise serializers.ValidationError({"ubicacion": "Coordenadas geográficas fuera de rango."})
-                
+
+        if modalidad == Actividad.Modalidad.ONLINE:
+            # Una actividad online no tiene ubicación física.
+            attrs["ubicacion"] = None
+
         return attrs
 
     def to_representation(self, instance):
         ret = super().to_representation(instance)
-        request = self.context.get("request")
-        
-        if request:
-            url_name = getattr(request.resolver_match, "url_name", "")
-            # IMPORTANTE: Aquí debe estar "actividades-cercanas"
-            if url_name in ("actividades-list-create", "actividades-cercanas"):
-                if ret.get("ubicacion"):
-                    ret["ubicacion"].pop("geo_exacta", None)
-                    ret["ubicacion"].pop("direccion_privada", None)
+        # Actividad online: no hay ubicación física.
+        # Las coordenadas no se filtran aquí: geo_exacta es write_only, por lo que
+        # no existe en ninguna respuesta (ficha, catálogo, cercanas, PATCH, portada, inscripción).
+        if instance.modalidad == Actividad.Modalidad.ONLINE:
+            ret["ubicacion"] = None
         return ret
 
 

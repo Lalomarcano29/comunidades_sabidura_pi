@@ -650,7 +650,11 @@ class ActividadListCreateView(APIView):
 
     @extend_schema(
         summary="Listar catálogo de actividades",
-        description="Obtiene todas las actividades publicadas. Admite filtro opcional ?comuna=. Disponible para cualquier usuario autenticado.",
+        description=(
+            "Obtiene todas las actividades publicadas. Admite filtro opcional ?comuna=. Disponible para cualquier usuario autenticado. "
+            "Cada actividad incluye `ubicacion` con `comuna` y `direccion_privada` (misma forma que en la ficha); "
+            "las coordenadas exactas nunca se devuelven. En actividades online `ubicacion` es null."
+        ),
         responses=respuestas_http({
             200: ActividadSerializer(many=True),
         }),
@@ -897,7 +901,10 @@ class ActividadDetalleView(APIView):
         summary="Obtener detalle de actividad por ID",
         description=(
             "Retorna descripción íntegra, categoría, fecha/horario, "
-            "duración en minutos, cupos (total y disponibles), costo y datos del creador."
+            "duración en minutos, cupos (total y disponibles), costo y datos del creador. "
+            "`ubicacion` incluye `comuna` y `direccion_privada` para cualquier usuario autenticado; "
+            "las coordenadas exactas nunca se devuelven, tampoco al creador. "
+            "En actividades online `ubicacion` es null."
         ),
         responses=respuestas_http({
             200: ActividadSerializer,
@@ -1128,7 +1135,11 @@ class ActividadesCercanasView(APIView):
 
     @extend_schema(
         summary="Buscar actividades por proximidad (GPS)",
-        description="Recibe coordenadas del dispositivo sin almacenarlas y devuelve actividades cercanas en km enteros usando $geoNear.",
+        description=(
+            "Recibe coordenadas del dispositivo sin almacenarlas y devuelve actividades cercanas en km enteros usando $geoNear. "
+            "Cada actividad incluye `ubicacion` con `comuna` y `direccion_privada` y `distancia_aprox_km`; "
+            "las coordenadas exactas de la actividad nunca se devuelven."
+        ),
         request=ProximidadSerializer,
         responses=respuestas_http({
             200: ActividadSerializer(many=True),
