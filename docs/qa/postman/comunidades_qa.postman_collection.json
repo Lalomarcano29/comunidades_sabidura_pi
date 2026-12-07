@@ -85,6 +85,53 @@
           "response": []
         },
         {
+          "name": "PREP Crear cuenta persona 3",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.set(\"token_nuevo\", pm.response.json().idToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"qa.persona3@ejemplo.cl\",\n  \"password\": \"{{qa_password}}\",\n  \"returnSecureToken\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key={{web_api_key}}",
+              "protocol": "https",
+              "host": [
+                "identitytoolkit",
+                "googleapis",
+                "com"
+              ],
+              "path": [
+                "v1",
+                "accounts:signUp"
+              ],
+              "query": [
+                {
+                  "key": "key",
+                  "value": "{{web_api_key}}"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
           "name": "PREP Registrar perfil de persona",
           "request": {
             "auth": {
@@ -102,6 +149,45 @@
             "body": {
               "mode": "raw",
               "raw": "{\n  \"tipo_cuenta\": \"persona\",\n  \"nombre_mostrar\": \"QA Persona Dos\",\n  \"datos_persona\": {\n    \"nombres\": \"QA Persona\",\n    \"apellidos\": \"Dos\",\n    \"fecha_nacimiento\": \"1955-04-10\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/registro/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "registro",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "PREP Registrar perfil persona 3",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_nuevo}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"tipo_cuenta\":\"persona\",\"nombre_mostrar\":\"QA Persona 3\",\"datos_persona\":{\"nombres\":\"QA\",\"apellidos\":\"Persona Tres\",\"fecha_nacimiento\":\"1980-03-15\"}}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -493,6 +579,64 @@
                 "api",
                 "auth",
                 "cerrar",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-08a Recuperar clave correo existente",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"correo\": \"qa.persona1@ejemplo.cl\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/recuperar-clave/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "recuperar-clave",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-08b Recuperar clave correo inexistente",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"correo\": \"qa.noexiste@ejemplo.cl\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/recuperar-clave/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "recuperar-clave",
                 ""
               ]
             }
