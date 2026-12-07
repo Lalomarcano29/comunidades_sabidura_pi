@@ -606,7 +606,7 @@
                   "key": "foto",
                   "type": "file",
                   "src": [
-                    "/Users/carolinamoralesrojas/Desktop/proyecto-integrado/datos_prueba/grande.png"
+                    "/Users/carolinamoralesrojas/Desktop/proyecto-integrado/datos_prueba/falsa.jpg"
                   ]
                 }
               ]
@@ -956,12 +956,175 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "CP-17 Ficha vista por otra persona",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona2}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/{{actividad_id}}/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "{{actividad_id}}",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-25a Catálogo filtrado normal",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/?comuna=Santiago",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "comuna",
+                  "value": "Santiago"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-25b Catálogo con operador NoSQL",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/?comuna[$ne]=x",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "comuna[$ne]",
+                  "value": "x"
+                }
+              ]
+            }
+          },
+          "response": []
         }
       ]
     },
     {
       "name": "Inscripciones",
-      "item": []
+      "item": [
+        {
+          "name": "CP-18 Inscribirse",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona2}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/{{actividad_id}}/inscribir/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "{{actividad_id}}",
+                "inscribir",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-21 Inscripción de organización",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_org}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/{{actividad_id}}/inscribir/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "{{actividad_id}}",
+                "inscribir",
+                ""
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
     }
   ],
   "variable": [

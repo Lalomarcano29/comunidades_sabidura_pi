@@ -17,8 +17,11 @@ Entorno: local (backend Django en 127.0.0.1:8000, base comunidades_qa) · Herram
 | CP-13 | 2026-12-06 | 5e16cfd | HU-016 | POST /api/actividades/ como qa.persona1 con inicio 2026-12-20 12:00 y término 2026-12-20 10:00 | Se rechaza (400) | 400 Bad Request: "La fecha/hora de término debe ser posterior al inicio." | Aprobado | evidencias/CP-13_2026-12-06.png |
 | CP-14 | 2026-12-06 | 5e16cfd | HU-007 | GET /api/actividades/ sin encabezado Authorization (Auth type: No Auth) | Acceso bloqueado (401) | 401 Unauthorized: "Las credenciales de autenticación no se proveyeron." | Aprobado | evidencias/CP-14_2026-12-06.png |
 | CP-16 | 2026-12-06 | 5e16cfd | HU-017 | GET /api/actividades/{id}/ como qa.persona1 con un ID mal formado "abc123" (a) y con un ID con formato válido pero inexistente, 000000000000000000000000 (b) | Respuesta 404 sin detalles internos | (a) y (b): 404 Not Found: "Actividad no encontrada." | Aprobado | evidencias/CP-16a_2026-12-06.png, evidencias/CP-16b_2026-12-06.png |
-
-Nota: CP-05 y CP-06 se ejecutaron el 2026-12-06; sus capturas conservan en el nombre la fecha 2026-12-05.
+| CP-17 | 2026-12-06 | 5e16cfd | HU-018 | GET /api/actividades/{actividad_id}/ del "Taller de carpintería QA" como qa.persona2, que no es la creadora | Incluye comuna y dirección, sin coordenadas exactas | 200 OK: incluye comuna "Santiago" y dirección "Av. Prueba 123", pero también "geo_exacta" con las coordenadas exactas [-70.6506, -33.4372] | Fallido. Ver hallazgo H-05 | evidencias/CP-17_2026-12-06.png |
+| CP-18 | 2026-12-06 | 5e16cfd | HU-021, HU-025 | POST /api/actividades/{actividad_id}/inscribir/ como qa.persona2 (a); consultar la ficha (b) | Inscripción confirmada (201) y cupo disponible disminuye en 1 | (a) 201 Created, estado "confirmada". (b) Cupos: total 5, disponible 4 | Aprobado | evidencias/CP-18a_2026-12-06.png, evidencias/CP-18b_2026-12-06.png |
+| CP-20 | 2026-12-06 | 5e16cfd | HU-021 | Repetir POST /api/actividades/{actividad_id}/inscribir/ como qa.persona2, ya inscrita | Se rechaza (409) | 409 Conflict: "Ya estás inscrito en esta actividad." | Aprobado | evidencias/CP-20_2026-12-06.png |
+| CP-21 | 2026-12-06 | 5e16cfd | HU-021 | POST /api/actividades/{actividad_id}/inscribir/ como qa.org1 (institución) | Se rechaza (403) | 201 Created: la organización queda inscrita con estado "confirmada" y ocupa un cupo (disponible baja a 3) | Fallido. Ver hallazgo H-06 | evidencias/CP-21_2026-12-06.png |
+| CP-25 | 2026-12-06 | 5e16cfd | HU-035 | GET /api/actividades/?comuna=Santiago como control (a) y GET /api/actividades/?comuna[$ne]=x (b), como qa.persona1 | No devuelve datos adicionales ni errores internos | (a) 200 OK con 1 actividad (Santiago). (b) 200 OK con las 2 actividades del catálogo normal: el operador se ignora, sin errores ni datos fuera de lo visible para un usuario autenticado | Aprobado | evidencias/CP-25a_2026-12-06.png, evidencias/CP-25b_2026-12-06.png |
 
 ## Datos de prueba (2026-12-05, versión 5e16cfd)
 
@@ -31,3 +34,4 @@ Nota: CP-05 y CP-06 se ejecutaron el 2026-12-06; sus capturas conservan en el no
 
 Taxonomías cargadas: 8 (2 categorías, 2 niveles de esfuerzo, 1 accesibilidad, 3 habilidades). Archivos de prueba de CP-10 (grande.png, imagen de unos 7 MB, y falsa.jpg, texto con extensión de imagen) guardados fuera del repositorio. Las contraseñas no se registran.
 Actividades creadas por qa.persona1 (2026-12-06): "Taller de carpintería QA" (Santiago, 20-12-2026 de 10:00 a 12:00, 5 cupos, gratuita) y "Charla QA Providencia" (Providencia, mismo horario y cupos).
+Inscripciones al "Taller de carpintería QA" tras el bloque 6a: qa.persona2 (CP-18) y qa.org1 (CP-21); cupos disponibles: 3 de 5.
