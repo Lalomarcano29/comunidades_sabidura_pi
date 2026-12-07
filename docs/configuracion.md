@@ -141,7 +141,7 @@ Los archivos de credenciales deben mantenerse localmente y nunca deben publicars
 
 ### 3.2. Configuración del frontend
 
-El frontend utiliza Firebase para los servicios de autenticación y la integración con los servicios del proyecto.
+El frontend utiliza Firebase Authentication para gestionar la autenticación de los usuarios y mantener la integración con los servicios del proyecto.
 
 Las variables identificadas en su configuración son:
 
@@ -155,6 +155,8 @@ Las variables identificadas en su configuración son:
 | `VITE_FIREBASE_APP_ID` | Identificador de la aplicación Firebase. |
 
 Estas variables deben configurarse en los archivos de entorno del frontend, ubicados dentro de la carpeta `frontend/`.
+
+La configuración del frontend utiliza las credenciales web del proyecto Firebase. Estas variables no deben confundirse con las credenciales administrativas utilizadas por Firebase Admin SDK en el backend.
 
 ### 3.3. Cloud Firestore y reglas de seguridad
 
