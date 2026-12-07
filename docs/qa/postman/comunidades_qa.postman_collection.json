@@ -1094,6 +1094,99 @@
           "response": []
         },
         {
+          "name": "CP-24 Reinscribir",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona2}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/{{actividad_id}}/inscribir/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "{{actividad_id}}",
+                "inscribir",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-22 Cancelar inscripción",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona2}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/{{actividad_id}}/inscribir/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "{{actividad_id}}",
+                "inscribir",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-23b Cancelar como creadora",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/{{actividad_id}}/inscribir/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "{{actividad_id}}",
+                "inscribir",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
           "name": "CP-21 Inscripción de organización",
           "request": {
             "auth": {
