@@ -21,3 +21,24 @@ La plataforma contempla funcionalidades relacionadas con:
 - Inscripción y cancelación de inscripciones en actividades.
 
 La documentación de este repositorio describe la instalación, configuración y utilización del sistema, considerando las funcionalidades implementadas.
+
+## Tecnologías utilizadas
+
+El proyecto utiliza las siguientes tecnologías:
+
+### Frontend
+- **React:** biblioteca utilizada para desarrollar la interfaz de usuario.
+- **Vite:** herramienta de desarrollo y construcción del frontend.
+
+### Backend
+- **Python:** lenguaje de programación utilizado en el servidor.
+- **Django:** framework utilizado para desarrollar la aplicación backend.
+- **Django REST Framework:** extensión utilizada para construir la API REST.
+
+### Base de datos
+- **MongoDB Atlas:** servicio de base de datos NoSQL utilizado para almacenar la información de la plataforma.
+
+### Servicios externos
+- **Firebase Authentication:** servicio utilizado para la autenticación de usuarios.
+- **Cloud Firestore:** servicio utilizado para funcionalidades relacionadas con las salas de actividades y sus mensajes.
+- **Cloudinary:** servicio utilizado para almacenar y gestionar imágenes.
