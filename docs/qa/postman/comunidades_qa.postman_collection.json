@@ -1,0 +1,1492 @@
+{
+  "info": {
+    "_postman_id": "0a373d98-76b7-4204-bdc7-b906d9f1a31d",
+    "name": "Comunidades de Sabiduría - QA",
+    "description": "### Welcome to Postman! This is your first collection. \n\nCollections are your starting point for building and testing APIs. You can use this one to:\n\n• Group related requests\n• Test your API in real-world scenarios\n• Document and share your requests\n\nUpdate the name and overview whenever you’re ready to make it yours.\n\n[Learn more about Postman Collections.](https://learning.postman.com/docs/collections/collections-overview/)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "_exporter_id": "57251140"
+  },
+  "item": [
+    {
+      "name": "Seguridad",
+      "item": [
+        {
+          "name": "CP-04 Perfil sin token",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/perfil/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "perfil",
+                ""
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Acceso y cuenta",
+      "item": [
+        {
+          "name": "PREP Crear cuenta en Firebase",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.set(\"token_nuevo\", pm.response.json().idToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"qa.menor@ejemplo.cl\",\n  \"password\": \"{{qa_password}}\",\n  \"returnSecureToken\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key={{web_api_key}}",
+              "protocol": "https",
+              "host": [
+                "identitytoolkit",
+                "googleapis",
+                "com"
+              ],
+              "path": [
+                "v1",
+                "accounts:signUp"
+              ],
+              "query": [
+                {
+                  "key": "key",
+                  "value": "{{web_api_key}}"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "PREP Crear cuenta persona 3",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.set(\"token_nuevo\", pm.response.json().idToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"qa.persona3@ejemplo.cl\",\n  \"password\": \"{{qa_password}}\",\n  \"returnSecureToken\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key={{web_api_key}}",
+              "protocol": "https",
+              "host": [
+                "identitytoolkit",
+                "googleapis",
+                "com"
+              ],
+              "path": [
+                "v1",
+                "accounts:signUp"
+              ],
+              "query": [
+                {
+                  "key": "key",
+                  "value": "{{web_api_key}}"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "PREP Registrar perfil de persona",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_nuevo}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tipo_cuenta\": \"persona\",\n  \"nombre_mostrar\": \"QA Persona Dos\",\n  \"datos_persona\": {\n    \"nombres\": \"QA Persona\",\n    \"apellidos\": \"Dos\",\n    \"fecha_nacimiento\": \"1955-04-10\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/registro/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "registro",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "PREP Registrar perfil persona 3",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_nuevo}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"tipo_cuenta\":\"persona\",\"nombre_mostrar\":\"QA Persona 3\",\"datos_persona\":{\"nombres\":\"QA\",\"apellidos\":\"Persona Tres\",\"fecha_nacimiento\":\"1980-03-15\"}}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/registro/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "registro",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-02 Registro menor de edad",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_nuevo}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tipo_cuenta\": \"persona\",\n  \"nombre_mostrar\": \"QA Menor\",\n  \"datos_persona\": {\n    \"nombres\": \"QA Persona\",\n    \"apellidos\": \"Menor\",\n    \"fecha_nacimiento\": \"2012-06-01\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/registro/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "registro",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-01 Registro duplicado",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tipo_cuenta\": \"persona\",\n  \"nombre_mostrar\": \"QA Persona Uno\",\n  \"datos_persona\": {\n    \"nombres\": \"QA Persona\",\n    \"apellidos\": \"Uno\",\n    \"fecha_nacimiento\": \"1955-04-10\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/registro/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "registro",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "PREP Registrar perfil de organización",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_nuevo}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tipo_cuenta\": \"institucion\",\n  \"nombre_mostrar\": \"QA Junta Vecinal\",\n  \"datos_entidad\": {\n    \"rut\": { \"numero\": 65123456, \"dv\": \"5\" },\n    \"razon_social\": \"QA Junta Vecinal de Prueba\",\n    \"fecha_creacion\": \"2010-03-15\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/registro/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "registro",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Login persona 1",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.set(\"token_persona1\", pm.response.json().id_token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"correo\": \"qa.persona1@ejemplo.cl\",\n  \"password\": \"{{qa_password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/usuarios/login/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "usuarios",
+                "login",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-05a_2026-12-05",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"correo\": \"qa.persona1@ejemplo.cl\",\n  \"password\": \"ClaveIncorrecta123\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/usuarios/login/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "usuarios",
+                "login",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-05b_2026-12-05",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"correo\": \"qa.noexiste@ejemplo.cl\",\n  \"password\": \"ClaveIncorrecta123\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/usuarios/login/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "usuarios",
+                "login",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Login organización",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.set(\"token_org\", pm.response.json().id_token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"correo\": \"qa.org1@ejemplo.cl\",\n  \"password\": \"{{qa_password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/usuarios/login/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "usuarios",
+                "login",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Login persona 2",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.set(\"token_persona2\", pm.response.json().id_token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"correo\": \"qa.persona2@ejemplo.cl\",\n  \"password\": \"{{qa_password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/usuarios/login/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "usuarios",
+                "login",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-07a Perfil con token",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona2}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/perfil/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "perfil",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-07b Cerrar sesión",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona2}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/auth/cerrar/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "cerrar",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-08a Recuperar clave correo existente",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"correo\": \"qa.persona1@ejemplo.cl\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/recuperar-clave/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "recuperar-clave",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-08b Recuperar clave correo inexistente",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"correo\": \"qa.noexiste@ejemplo.cl\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/recuperar-clave/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "recuperar-clave",
+                ""
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Perfil",
+      "item": [
+        {
+          "name": "CP-09 Editar perfil con rol",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PATCH",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"rol\": \"admin\",\n  \"biografia\": \"Perfil de prueba QA\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/perfil/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "perfil",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-10a Foto mayor a 5MB",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "foto",
+                  "type": "file",
+                  "src": [
+                    "/Users/carolinamoralesrojas/Desktop/proyecto-integrado/datos_prueba/grande.png"
+                  ]
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/perfil/foto/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "perfil",
+                "foto",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-10b Archivo falso",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "foto",
+                  "type": "file",
+                  "src": [
+                    "/Users/carolinamoralesrojas/Desktop/proyecto-integrado/datos_prueba/falsa.jpg"
+                  ]
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/perfil/foto/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "perfil",
+                "foto",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Consultar habilidades",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/taxonomias/?tipo=habilidad",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "taxonomias",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "tipo",
+                  "value": "habilidad"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-11a Habilidad válida",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"habilidades\": [ { \"taxonomia_id\": \"6b13235b40cc1fd11a28c104\" } ] }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/perfil/habilidades/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "perfil",
+                "habilidades",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-11b Habilidad Inexistente",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"habilidades\": [ { \"taxonomia_id\": \"000000000000000000000000\" } ] }",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/perfil/habilidades/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "perfil",
+                "habilidades",
+                ""
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Actividades",
+      "item": [
+        {
+          "name": "CP-14 Catálogo sin token",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-16a Ficha con ID mal formado",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/abc123/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "abc123",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-16b Ficha con ID inexistente",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/000000000000000000000000/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "000000000000000000000000",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-15 Ficha de actividad no visible",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona2}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/6b16ddb21275454b9c7d3261/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "6b16ddb21275454b9c7d3261",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Consultar taxonomías",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/taxonomias/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "taxonomias",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "PREP publicar actividad",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"titulo\": \"Charla QA Providencia\",\n  \"descripcion\": \"Actividad de prueba para el plan de QA.\",\n  \"modalidad\": \"presencial\",\n  \"clasificacion\": {\n    \"categoria\": { \"taxonomia_id\": \"{{id_categoria}}\" },\n    \"nivel_esfuerzo\": { \"taxonomia_id\": \"{{id_esfuerzo}}\" }\n  },\n  \"horario\": { \"inicio\": \"2026-12-20T10:00:00-03:00\", \"fin\": \"2026-12-20T12:00:00-03:00\" },\n  \"cupos\": { \"total\": 5 },\n  \"costo\": { \"monto\": 0 },\n  \"ubicacion\": {\n    \"comuna\": \"Providencia\",\n    \"direccion_privada\": \"Av. Prueba 123\",\n    \"geo_exacta\": { \"coordinates\": [-70.6506, -33.4372] }\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/actividades/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "PREP CP-15 actividades de control",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"titulo\": \"CP-15 Bloqueada\",\n  \"descripcion\": \"Actividad de prueba para el plan de QA.\",\n  \"modalidad\": \"presencial\",\n  \"clasificacion\": {\n    \"categoria\": { \"taxonomia_id\": \"{{id_categoria}}\" },\n    \"nivel_esfuerzo\": { \"taxonomia_id\": \"{{id_esfuerzo}}\" }\n  },\n  \"horario\": { \"inicio\": \"2026-12-20T10:00:00-03:00\", \"fin\": \"2026-12-20T12:00:00-03:00\" },\n  \"cupos\": { \"total\": 5 },\n  \"costo\": { \"monto\": 0 },\n  \"ubicacion\": {\n    \"comuna\": \"Providencia\",\n    \"direccion_privada\": \"Av. Prueba 123\",\n    \"geo_exacta\": { \"coordinates\": [-70.6506, -33.4372] }\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/actividades/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-13 Fechas invertidas",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"titulo\": \"Charla QA Providencia\",\n  \"descripcion\": \"Actividad de prueba para el plan de QA.\",\n  \"modalidad\": \"presencial\",\n  \"clasificacion\": {\n    \"categoria\": { \"taxonomia_id\": \"{{id_categoria}}\" },\n    \"nivel_esfuerzo\": { \"taxonomia_id\": \"{{id_esfuerzo}}\" }\n  },\n  \"horario\": { \"inicio\": \"2026-12-20T12:00:00-03:00\", \"fin\": \"2026-12-20T10:00:00-03:00\" },\n  \"cupos\": { \"total\": 5 },\n  \"costo\": { \"monto\": 0 },\n  \"ubicacion\": {\n    \"comuna\": \"Providencia\",\n    \"direccion_privada\": \"Av. Prueba 123\",\n    \"geo_exacta\": { \"coordinates\": [-70.6506, -33.4372] }\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/actividades/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-12 Publicar como organización no aprobada",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_org}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"titulo\": \"Charla QA Providencia\",\n  \"descripcion\": \"Actividad de prueba para el plan de QA.\",\n  \"modalidad\": \"presencial\",\n  \"clasificacion\": {\n    \"categoria\": { \"taxonomia_id\": \"{{id_categoria}}\" },\n    \"nivel_esfuerzo\": { \"taxonomia_id\": \"{{id_esfuerzo}}\" }\n  },\n  \"horario\": { \"inicio\": \"2026-12-20T10:00:00-03:00\", \"fin\": \"2026-12-20T12:00:00-03:00\" },\n  \"cupos\": { \"total\": 5 },\n  \"costo\": { \"monto\": 0 },\n  \"ubicacion\": {\n    \"comuna\": \"Providencia\",\n    \"direccion_privada\": \"Av. Prueba 123\",\n    \"geo_exacta\": { \"coordinates\": [-70.6506, -33.4372] }\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/actividades/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-17 Ficha vista por otra persona",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona2}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/{{actividad_id}}/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "{{actividad_id}}",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-25a Catálogo filtrado normal",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/?comuna=Santiago",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "comuna",
+                  "value": "Santiago"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-15 Catálogo sin actividades no visibles",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const titulos = pm.response.json().map(a => a.titulo);",
+                  "pm.test(\"Títulos listados: \" + titulos.join(\", \"), () => {});",
+                  "pm.test(\"No aparece ninguna actividad CP-15\", () => pm.expect(titulos.filter(t => t.startsWith(\"CP-15\"))).to.have.length(0));",
+                  "pm.test(\"Control: aparece el Taller de carpintería QA\", () => pm.expect(titulos).to.include(\"Taller de carpintería QA\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona2}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-25b Catálogo con operador NoSQL",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/?comuna[$ne]=x",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "comuna[$ne]",
+                  "value": "x"
+                }
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Inscripciones",
+      "item": [
+        {
+          "name": "CP-18 Inscribirse",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona2}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/{{actividad_id}}/inscribir/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "{{actividad_id}}",
+                "inscribir",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-24 Reinscribir",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona2}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/{{actividad_id}}/inscribir/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "{{actividad_id}}",
+                "inscribir",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-22 Cancelar inscripción",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona2}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/{{actividad_id}}/inscribir/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "{{actividad_id}}",
+                "inscribir",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-23b Cancelar como creadora",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/{{actividad_id}}/inscribir/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "{{actividad_id}}",
+                "inscribir",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-21 Inscripción de organización",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_org}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/actividades/{{actividad_id}}/inscribir/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                "{{actividad_id}}",
+                "inscribir",
+                ""
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "web_api_key",
+      "secret": true
+    },
+    {
+      "key": "qa_password",
+      "secret": true
+    },
+    {
+      "key": "token_nuevo",
+      "secret": true
+    }
+  ]
+}
