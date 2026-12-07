@@ -90,3 +90,27 @@ Entre los datos que contempla esta sección se encuentran:
 - Habilidades.
 
 En el caso de las organizaciones, la plataforma contempla un proceso de verificación mediante documentación.
+
+## 4. Gestión de actividades
+
+### 4.1. Consultar el detalle de una actividad
+
+Desde la sección de exploración, el usuario puede seleccionar una actividad para consultar información más detallada.
+
+Esta consulta permite conocer las características de la actividad antes de decidir si desea participar.
+
+Se recomienda revisar la información disponible y las condiciones de participación antes de realizar una inscripción.
+
+### 4.2. Inscripción en actividades
+
+Los usuarios autenticados pueden realizar inscripciones en las actividades disponibles, de acuerdo con las condiciones establecidas por la plataforma.
+
+Antes de confirmar una inscripción, se recomienda verificar los datos de la actividad y su disponibilidad.
+
+Una vez realizada la inscripción, el usuario puede consultar la actividad desde la sección de actividades inscritas.
+
+### 4.3. Cancelación de una inscripción
+
+Cuando el usuario ya no desea participar en una actividad, puede utilizar la opción de cancelación de inscripción, siempre que la plataforma lo permita para esa actividad.
+
+Después de realizar esta acción, se recomienda verificar que la inscripción ya no aparezca entre las actividades inscritas.
