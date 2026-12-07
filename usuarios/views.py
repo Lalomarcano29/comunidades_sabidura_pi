@@ -37,6 +37,7 @@ from .models import (
     Ubicacion,
     Usuario,
     VerificacionPublicador,
+    Inscripcion,
 )
 from .permissions import PuedePublicarActividad, EsPersonaFisica
 from .serializers import (
@@ -52,6 +53,7 @@ from .serializers import (
     SolicitudVerificacionPersonaSerializer,
     TaxonomiaCatalogoSerializer,
     TaxonomiaFiltroSerializer,
+    MiInscripcionSerializer,
 )
 from .services import (
     ActividadNoDisponible,
@@ -1230,3 +1232,81 @@ class ModerarMensajeChatView(APIView):
             return Response({"detail": "El mensaje no existe en Firestore."}, status=status.HTTP_404_NOT_FOUND)
 
         return Response({"detail": "Mensaje ocultado exitosamente."}, status=status.HTTP_200_OK)
+
+
+class MisInscripcionesView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Consultar mis inscripciones",
+        description=(
+            "Devuelve **exclusivamente** las inscripciones del usuario autenticado extraído del token. "
+            "Por reglas de seguridad, este endpoint no acepta ni procesa ningún ID de usuario por parámetro, "
+            "garantizando que un usuario no pueda ver las inscripciones de otro.\n\n"
+            "**Orden de resultados:** Agrupa primero las confirmadas y futuras, y luego el resto. "
+            "El parámetro `ascendente` controla la dirección cronológica dentro de estos grupos."
+        ),
+        parameters=[
+            OpenApiParameter(
+                name="estado",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                enum=[Inscripcion.Estado.CONFIRMADA, Inscripcion.Estado.CANCELADA],
+                description="Filtra por estado de inscripción ('confirmada' o 'cancelada').",
+            ),
+            OpenApiParameter(
+                name="ascendente",
+                type=bool,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                default=True,
+                description="Si es true (por defecto), las futuras se ordenan ascendente y las pasadas descendente. Si es false, se invierte.",
+            ),
+        ],
+        responses=respuestas_http({
+            200: MiInscripcionSerializer(many=True),
+            400: OpenApiResponse(description="400 Bad Request: Parámetro 'estado' inválido."),
+        }),
+    )
+    def get(self, request):
+        estado_param = (request.query_params.get("estado") or "").strip().lower()
+        # Capturamos el parámetro booleano, por defecto True
+        ascendente_param = request.query_params.get("ascendente", "true").strip().lower() == "true"
+        estados_validos = {Inscripcion.Estado.CONFIRMADA, Inscripcion.Estado.CANCELADA}
+
+        if estado_param and estado_param not in estados_validos:
+            return Response(
+                {"estado": ["Valor inválido. Use 'confirmada' o 'cancelada'."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        filtros = {"usuario": request.user}
+        if estado_param:
+            filtros["estado"] = estado_param
+
+        inscripciones = list(Inscripcion.objects.filter(**filtros))
+        ahora = timezone.now()
+
+        def _fecha_inicio(insc):
+            resumen = getattr(insc, "actividad_resumen", None)
+            fecha = getattr(resumen, "fecha_inicio", None)
+            return fecha or insc.fecha_inscripcion
+
+        confirmadas_futuras = [
+            insc
+            for insc in inscripciones
+            if insc.estado == Inscripcion.Estado.CONFIRMADA and _fecha_inicio(insc) > ahora
+        ]
+        resto = [
+            insc
+            for insc in inscripciones
+            if not (insc.estado == Inscripcion.Estado.CONFIRMADA and _fecha_inicio(insc) > ahora)
+        ]
+
+        confirmadas_futuras.sort(key=lambda insc: _fecha_inicio(insc), reverse=not ascendente_param)
+        resto.sort(key=lambda insc: _fecha_inicio(insc), reverse=ascendente_param)
+
+        ordenadas = confirmadas_futuras + resto
+        datos = MiInscripcionSerializer(ordenadas, many=True).data
+        return Response(datos, status=status.HTTP_200_OK)

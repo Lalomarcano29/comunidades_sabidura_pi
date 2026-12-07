@@ -1,5 +1,6 @@
 from bson import ObjectId
 from rest_framework import serializers
+import cloudinary.utils
 from .permissions import puede_publicar
 from django.core.exceptions import ValidationError as DjangoValidationError
 from .validators import separar_rut, validar_rut_partes, normalizar_telefono_cl, validar_telefono_cl, calcular_edad, normalizar_comuna
@@ -419,3 +420,28 @@ class ActividadUpdateSerializer(serializers.Serializer):
             if horario['fin'] <= horario['inicio']:
                 raise serializers.ValidationError({"horario": "La fecha/hora de término debe ser posterior al inicio."})
         return attrs
+
+
+class ActividadResumenConsultaSerializer(serializers.Serializer):
+    titulo = serializers.CharField(read_only=True)
+    fecha_inicio = serializers.DateTimeField(read_only=True)
+    comuna = serializers.CharField(read_only=True)
+    portada = serializers.SerializerMethodField()
+
+    def get_portada(self, obj) -> str | None:
+        public_id = getattr(obj, "imagen_portada_public_id", "") or ""
+        if not public_id:
+            return None
+        return cloudinary.utils.cloudinary_url(public_id, secure=True)[0]
+
+
+class MiInscripcionSerializer(serializers.Serializer):
+    id = serializers.CharField(read_only=True, source="pk")
+    actividad_id = serializers.SerializerMethodField()
+    estado = serializers.CharField(read_only=True)
+    fecha_inscripcion = serializers.DateTimeField(read_only=True)
+    fecha_cancelacion = serializers.DateTimeField(read_only=True, allow_null=True)
+    actividad_resumen = ActividadResumenConsultaSerializer(read_only=True)
+
+    def get_actividad_id(self, obj) -> str:
+        return str(obj.actividad_id)

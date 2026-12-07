@@ -739,3 +739,125 @@ class RecuperarPasswordTestCase(TransactionTestCase):
         finally:
             LoginRateThrottle.timer = timer_anterior
             cache.clear()
+
+
+class MisInscripcionesTestCase(TransactionTestCase):
+    """Pruebas para GET /api/inscripciones/mias/ (HU-023)."""
+
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Inscripcion.objects.all().delete()
+        Actividad.objects.all().delete()
+        Usuario.objects.all().delete()
+
+        self.client = APIClient()
+        self.url = reverse("inscripciones-mias")
+        fecha_nac = date(1992, 4, 10)
+
+        self.usuario_a = Usuario.objects.create(
+            firebase_uid="uid_user_a",
+            correo="user_a@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            nombre_mostrar="Usuario A",
+            datos_persona=DatosPersona(
+                nombres="Ana", apellidos="Araya", fecha_nacimiento=fecha_nac
+            ),
+        )
+        self.usuario_b = Usuario.objects.create(
+            firebase_uid="uid_user_b",
+            correo="user_b@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            nombre_mostrar="Usuario B",
+            datos_persona=DatosPersona(
+                nombres="Beto", apellidos="Bravo", fecha_nacimiento=fecha_nac
+            ),
+        )
+        self.organizador = Usuario.objects.create(
+            firebase_uid="uid_org_hu023",
+            correo="org_hu023@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            nombre_mostrar="Org HU023",
+            datos_persona=DatosPersona(
+                nombres="Carla", apellidos="Cádiz", fecha_nacimiento=fecha_nac
+            ),
+        )
+
+        ahora = timezone.now()
+        self.act_futura_cercana = self._crear_actividad(
+            "Taller Futuro Cercano", ahora + timedelta(days=2)
+        )
+        self.act_futura_lejana = self._crear_actividad(
+            "Taller Futuro Lejano", ahora + timedelta(days=5)
+        )
+        # TRUCO AQUÍ: La creamos a futuro para que inscribir() lo permita
+        self.act_pasada = self._crear_actividad(
+            "Taller Pasado", ahora + timedelta(days=10)
+        )
+        self.act_user_b = self._crear_actividad(
+            "Actividad Solo Usuario B", ahora + timedelta(days=1)
+        )
+
+    def _crear_actividad(self, titulo: str, inicio):
+        return Actividad.objects.create(
+            titulo=titulo,
+            descripcion="Descripción de prueba",
+            modalidad=Actividad.Modalidad.ONLINE,
+            estado=Actividad.Estado.PUBLICADA,
+            clasificacion=Clasificacion(
+                categoria=TaxonomiaRef(
+                    taxonomia_id="000000000000000000000001", nombre="Taller"
+                ),
+                nivel_esfuerzo=TaxonomiaRef(
+                    taxonomia_id="000000000000000000000002", nombre="Bajo"
+                ),
+            ),
+            horario=Horario(inicio=inicio, fin=inicio + timedelta(hours=2)),
+            cupos=Cupos(total=10, disponible=10),
+            creador=Creador(
+                usuario_id=self.organizador.pk,
+                nombre_mostrar="Org HU023",
+                tipo_cuenta="persona",
+            ),
+        )
+
+    @patch("usuarios.services.crear_notificacion_usuario")
+    @patch("usuarios.services.agregar_miembro_chat")
+    @patch("usuarios.services.quitar_miembro_chat")
+    def test_usuario_a_no_ve_inscripciones_de_usuario_b_y_respeta_orden(
+        self, mock_quitar, mock_agregar, mock_notif
+    ):
+        """Asegura aislamiento A/B, orden (confirmadas futuras asc, luego resto) y sin datos sensibles."""
+        ahora = timezone.now()
+
+        insc_lejana = inscribir(self.usuario_a, self.act_futura_lejana.pk)
+        insc_cercana = inscribir(self.usuario_a, self.act_futura_cercana.pk)
+        
+        # Inscribimos al usuario y luego "envejecemos" la inscripción mandándola al pasado
+        insc_pasada = inscribir(self.usuario_a, self.act_pasada.pk)
+        insc_pasada.estado = Inscripcion.Estado.CANCELADA
+        insc_pasada.actividad_resumen.fecha_inicio = ahora - timedelta(days=3)
+        insc_pasada.save()
+
+        # Usuario B se inscribe en su actividad
+        insc_b = inscribir(self.usuario_b, self.act_user_b.pk)
+
+        self.client.force_authenticate(user=self.usuario_a)
+        resp = self.client.get(self.url, {"usuario": str(self.usuario_b.pk)})
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        ids_devueltos = [item["id"] for item in resp.data]
+        self.assertNotIn(str(insc_b.pk), ids_devueltos)
+        self.assertEqual(
+            ids_devueltos,
+            [str(insc_cercana.pk), str(insc_lejana.pk), str(insc_pasada.pk)],
+        )
+
+        for item in resp.data:
+            self.assertNotIn("participante_resumen", item)
+            self.assertIn("actividad_resumen", item)
+            self.assertIn("portada", item["actividad_resumen"])
+
+        # Filtro opcional ?estado=cancelada
+        resp_canceladas = self.client.get(self.url, {"estado": "cancelada"})
+        self.assertEqual(resp_canceladas.status_code, status.HTTP_200_OK)
+        self.assertEqual([i["id"] for i in resp_canceladas.data], [str(insc_pasada.pk)])
