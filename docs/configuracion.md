@@ -162,9 +162,16 @@ La configuración del frontend utiliza las credenciales web del proyecto Firebas
 
 El proyecto utiliza Cloud Firestore para gestionar información relacionada con las salas de chat de las actividades.
 
-El repositorio contiene el archivo `firestore.rules`, donde se definen las reglas de acceso a los documentos y colecciones de Firestore.
+El repositorio contiene el archivo `firestore.rules`, donde se definen las condiciones de acceso a los documentos y colecciones utilizados por este servicio.
 
-Las reglas deben revisarse y mantenerse alineadas con los permisos y las operaciones que requiere la aplicación.
+Las reglas de seguridad establecen diferentes restricciones según el tipo de información:
+
+- Los documentos base de las actividades y la información de sus miembros permiten lectura a usuarios autenticados.
+- El acceso de lectura a los mensajes está restringido a los participantes autorizados de la sala, como sus miembros u organizadores.
+
+Estas reglas permiten establecer controles de acceso sobre la información almacenada en Firestore y deben mantenerse alineadas con los permisos y las operaciones que requiere la aplicación.
+
+La existencia de esta infraestructura no implica que todas las funcionalidades de conversación estén disponibles en la interfaz de usuario.
 
 ### 3.4. Protección de credenciales
 
