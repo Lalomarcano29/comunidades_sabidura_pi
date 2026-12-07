@@ -114,3 +114,11 @@ Una vez realizada la inscripción, el usuario puede consultar la actividad desde
 Cuando el usuario ya no desea participar en una actividad, puede utilizar la opción de cancelación de inscripción, siempre que la plataforma lo permita para esa actividad.
 
 Después de realizar esta acción, se recomienda verificar que la inscripción ya no aparezca entre las actividades inscritas.
+
+## 5. Historial de actividades
+
+La plataforma contempla una funcionalidad para consultar el historial de actividades del usuario.
+
+Esta sección permite revisar información relacionada con su participación en las actividades y mantener un seguimiento de su actividad dentro de la comunidad.
+
+Se recomienda utilizar esta funcionalidad para consultar las actividades anteriores y revisar la información que se encuentre disponible en el historial.
