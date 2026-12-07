@@ -812,6 +812,150 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "Consultar taxonomías",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/taxonomias/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "taxonomias",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "PREP publicar actividad",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  ""
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"titulo\": \"Charla QA Providencia\",\n  \"descripcion\": \"Actividad de prueba para el plan de QA.\",\n  \"modalidad\": \"presencial\",\n  \"clasificacion\": {\n    \"categoria\": { \"taxonomia_id\": \"{{id_categoria}}\" },\n    \"nivel_esfuerzo\": { \"taxonomia_id\": \"{{id_esfuerzo}}\" }\n  },\n  \"horario\": { \"inicio\": \"2026-12-20T10:00:00-03:00\", \"fin\": \"2026-12-20T12:00:00-03:00\" },\n  \"cupos\": { \"total\": 5 },\n  \"costo\": { \"monto\": 0 },\n  \"ubicacion\": {\n    \"comuna\": \"Providencia\",\n    \"direccion_privada\": \"Av. Prueba 123\",\n    \"geo_exacta\": { \"coordinates\": [-70.6506, -33.4372] }\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/actividades/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-13 Fechas invertidas",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_persona1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"titulo\": \"Charla QA Providencia\",\n  \"descripcion\": \"Actividad de prueba para el plan de QA.\",\n  \"modalidad\": \"presencial\",\n  \"clasificacion\": {\n    \"categoria\": { \"taxonomia_id\": \"{{id_categoria}}\" },\n    \"nivel_esfuerzo\": { \"taxonomia_id\": \"{{id_esfuerzo}}\" }\n  },\n  \"horario\": { \"inicio\": \"2026-12-20T12:00:00-03:00\", \"fin\": \"2026-12-20T10:00:00-03:00\" },\n  \"cupos\": { \"total\": 5 },\n  \"costo\": { \"monto\": 0 },\n  \"ubicacion\": {\n    \"comuna\": \"Providencia\",\n    \"direccion_privada\": \"Av. Prueba 123\",\n    \"geo_exacta\": { \"coordinates\": [-70.6506, -33.4372] }\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/actividades/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                ""
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CP-12 Publicar como organización no aprobada",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_org}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"titulo\": \"Charla QA Providencia\",\n  \"descripcion\": \"Actividad de prueba para el plan de QA.\",\n  \"modalidad\": \"presencial\",\n  \"clasificacion\": {\n    \"categoria\": { \"taxonomia_id\": \"{{id_categoria}}\" },\n    \"nivel_esfuerzo\": { \"taxonomia_id\": \"{{id_esfuerzo}}\" }\n  },\n  \"horario\": { \"inicio\": \"2026-12-20T10:00:00-03:00\", \"fin\": \"2026-12-20T12:00:00-03:00\" },\n  \"cupos\": { \"total\": 5 },\n  \"costo\": { \"monto\": 0 },\n  \"ubicacion\": {\n    \"comuna\": \"Providencia\",\n    \"direccion_privada\": \"Av. Prueba 123\",\n    \"geo_exacta\": { \"coordinates\": [-70.6506, -33.4372] }\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{base_url}}/api/actividades/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "actividades",
+                ""
+              ]
+            }
+          },
+          "response": []
         }
       ]
     },
