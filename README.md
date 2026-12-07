@@ -42,3 +42,25 @@ El proyecto utiliza las siguientes tecnologías:
 - **Firebase Authentication:** servicio utilizado para la autenticación de usuarios.
 - **Cloud Firestore:** servicio utilizado para funcionalidades relacionadas con las salas de actividades y sus mensajes.
 - **Cloudinary:** servicio utilizado para almacenar y gestionar imágenes.
+
+## Funcionalidades principales
+
+La plataforma contempla las siguientes funcionalidades:
+
+### Gestión de usuarios
+- Registro de cuentas personales y de organizaciones.
+- Inicio de sesión y recuperación de contraseña.
+- Gestión y actualización de perfiles.
+- Visualización de información pública y privada del perfil.
+
+### Gestión de actividades
+- Creación y publicación de actividades por usuarios autorizados.
+- Consulta del detalle de cada actividad.
+- Búsqueda y filtrado por distintos criterios, como categoría y comuna.
+- Visualización de información sobre modalidad, ubicación, fechas, cupos y costos.
+
+### Inscripciones
+- Inscripción de usuarios en actividades disponibles.
+- Cancelación de inscripciones.
+- Consulta de actividades inscritas y su historial.
+- Control de disponibilidad de cupos.
