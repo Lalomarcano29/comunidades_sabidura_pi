@@ -348,12 +348,13 @@ class ActividadSerializer(serializers.Serializer):
         ret = super().to_representation(instance)
         request = self.context.get("request")
         
-        # Ocultar ubicación exacta si estamos listando el catálogo general
-        if request and getattr(request.resolver_match, "url_name", "") == "actividades-list-create":
-            if ret.get("ubicacion"):
-                ret["ubicacion"].pop("geo_exacta", None)
-                ret["ubicacion"].pop("direccion_privada", None) # También ocultamos la calle/número por seguridad
-        
+        if request:
+            url_name = getattr(request.resolver_match, "url_name", "")
+            # IMPORTANTE: Aquí debe estar "actividades-cercanas"
+            if url_name in ("actividades-list-create", "actividades-cercanas"):
+                if ret.get("ubicacion"):
+                    ret["ubicacion"].pop("geo_exacta", None)
+                    ret["ubicacion"].pop("direccion_privada", None)
         return ret
 
 

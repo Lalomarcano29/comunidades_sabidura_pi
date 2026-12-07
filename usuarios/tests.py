@@ -26,6 +26,8 @@ from usuarios.models import (
     TaxonomiaRef,
     Usuario,
     Taxonomia,
+    Ubicacion,
+    PuntoGeoJSON,
 )
 from usuarios.services import (
     InscripcionNoEncontrada,
@@ -861,3 +863,103 @@ class MisInscripcionesTestCase(TransactionTestCase):
         resp_canceladas = self.client.get(self.url, {"estado": "cancelada"})
         self.assertEqual(resp_canceladas.status_code, status.HTTP_200_OK)
         self.assertEqual([i["id"] for i in resp_canceladas.data], [str(insc_pasada.pk)])
+
+
+class ActividadesCercanasTestCase(TransactionTestCase):
+    """Pruebas para búsqueda espacial con $geoNear en MongoDB."""
+
+    def setUp(self):
+        ahora = timezone.now()
+        _obtener_db_nativa.cache_clear()
+        Actividad.objects.all().delete()
+        Usuario.objects.all().delete()
+
+        # Crítico: El índice 2dsphere debe existir en la BD de pruebas para que $geoNear no falle
+        crear_indices_nativos()
+
+        self.client = APIClient()
+        self.url = reverse("actividades-cercanas")
+
+        self.usuario = Usuario.objects.create(
+            firebase_uid="uid_test_geo",
+            correo="geo@ejemplo.com",
+            tipo_cuenta="persona",
+            nombre_mostrar="Usuario Geo",
+            datos_persona=DatosPersona(
+                nombres="A", apellidos="B", fecha_nacimiento=date(1990, 1, 1)
+            )
+        )
+        self.client.force_authenticate(user=self.usuario)
+
+        # Actividad en Providencia (Aprox 5-6 km del centro de Santiago)
+        self.act_cercana = self._crear_actividad("Taller Providencia", -70.6120, -33.4320, ahora)
+        
+        # Actividad en Curacaví (Aprox 45 km) para que no supere el max_value=100 del serializador
+        self.act_lejana = self._crear_actividad("Taller Lejano", -71.1396, -33.4022, ahora)
+
+    def _crear_actividad(self, titulo, lng, lat, ahora):
+        return Actividad.objects.create(
+            titulo=titulo,
+            descripcion="Prueba de geolocalización",
+            modalidad=Actividad.Modalidad.PRESENCIAL,
+            estado=Actividad.Estado.PUBLICADA,
+            horario=Horario(inicio=ahora + timedelta(days=1), fin=ahora + timedelta(days=1, hours=2)),
+            ubicacion=Ubicacion(
+                comuna="Comuna Test",
+                direccion_privada="Calle Falsa 123",
+                geo_exacta=PuntoGeoJSON(coordinates=[lng, lat])
+            ),
+            cupos=Cupos(total=10, disponible=10),
+            costo=Costo(monto=0),
+            clasificacion=Clasificacion(
+                categoria=TaxonomiaRef(taxonomia_id="000000000000000000000001", nombre="Cat"),
+                nivel_esfuerzo=TaxonomiaRef(taxonomia_id="000000000000000000000002", nombre="Esf")
+            ),
+            creador=Creador(
+                usuario_id=self.usuario.pk, nombre_mostrar="Creador", tipo_cuenta="persona"
+            )
+        )
+
+    def test_geonear_filtra_radio_y_oculta_coordenadas(self):
+        """Verifica que $geoNear filtre por radio, calcule distancia y omita geo_exacta."""
+        
+        # Búsqueda desde el centro de Santiago con radio de 15 km
+        payload = {
+            "latitud": -33.4489,
+            "longitud": -70.6693,
+            "radio_km": 15
+        }
+        
+        resp = self.client.post(self.url, payload, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        
+        # 1. Validar que solo trae la de Providencia, descartando la lejana
+        self.assertEqual(len(resp.data), 1)
+        actividad_devuelta = resp.data[0]
+        self.assertEqual(actividad_devuelta["titulo"], "Taller Providencia")
+        
+        # 2. Validar cálculo de distancia en KM enteros
+        self.assertIn("distancia_aprox_km", actividad_devuelta)
+        self.assertTrue(isinstance(actividad_devuelta["distancia_aprox_km"], int))
+        self.assertTrue(3 <= actividad_devuelta["distancia_aprox_km"] <= 8)
+        
+        # 3. Validar privacidad (Cache-Control y ocultamiento de geo_exacta)
+        self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+        self.assertNotIn("geo_exacta", actividad_devuelta["ubicacion"])
+        self.assertNotIn("direccion_privada", actividad_devuelta["ubicacion"])
+
+    def test_geonear_ordena_por_proximidad(self):
+        """Si el radio es lo suficientemente grande, la más cercana aparece primero."""
+        payload = {
+            "latitud": -33.4489,
+            "longitud": -70.6693,
+            "radio_km": 100
+        }
+        resp = self.client.post(self.url, payload, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(resp.data), 2)
+        
+        # Providencia debe estar en índice 0, Curacaví en índice 1
+        self.assertEqual(resp.data[0]["titulo"], "Taller Providencia")
+        self.assertEqual(resp.data[1]["titulo"], "Taller Lejano")
+        self.assertTrue(resp.data[0]["distancia_aprox_km"] < resp.data[1]["distancia_aprox_km"])

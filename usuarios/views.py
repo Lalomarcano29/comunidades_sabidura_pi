@@ -75,6 +75,7 @@ from .services import (
     sincronizar_sala_chat_actividad,
     subir_documento,
     subir_imagen,
+    _coleccion_actividades,
 )
 from .validators import limpiar_espacios, normalizar_comuna
 
@@ -1058,46 +1059,73 @@ class ActividadesCercanasView(APIView):
 
     @extend_schema(
         summary="Buscar actividades por proximidad (GPS)",
-        description="Recibe coordenadas del dispositivo sin almacenarlas y devuelve actividades cercanas en km enteros.",
+        description="Recibe coordenadas del dispositivo sin almacenarlas y devuelve actividades cercanas en km enteros usando $geoNear.",
         request=ProximidadSerializer,
         responses=respuestas_http({
             200: ActividadSerializer(many=True),
             400: OpenApiResponse(description="400 Bad Request: coordenadas o radio inválidos."),
         }),
     )
-
     def post(self, request):
         serializer = ProximidadSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         datos = serializer.validated_data
+        
         lat, lng, radio = datos["latitud"], datos["longitud"], datos["radio_km"]
-        
-        filtros = {
-            "estado": Actividad.Estado.PUBLICADA,
-            "horario__inicio__gt": timezone.now(),
-        }
-        
         comuna = normalizar_comuna(datos.get("comuna", ""))
+
+        # Filtros nativos para MongoDB
+        query_match = {
+            "estado": Actividad.Estado.PUBLICADA.value,
+            "horario.inicio": {"$gt": timezone.now()}
+        }
         if comuna:
-            filtros["ubicacion__comuna"] = comuna # Coincidencia exacta para el índice
+            query_match["ubicacion.comuna"] = comuna
 
-        candidatas = Actividad.objects.filter(**filtros)
+        # Pipeline de agregación: filtro, cálculo de distancia esférica y ordenamiento
+        pipeline = [
+            {
+                "$geoNear": {
+                    "near": {"type": "Point", "coordinates": [lng, lat]},
+                    "distanceField": "distancia_mts",
+                    "maxDistance": radio * 1000,
+                    "spherical": True,
+                    "query": query_match
+                }
+            },
+            {
+                "$project": {
+                    "_id": 1,
+                    "distancia_mts": 1
+                }
+            }
+        ]
+
+        # 1. Ejecutar consulta nativa
+        resultados_raw = list(_coleccion_actividades().aggregate(pipeline))
+
+        # 2. Extraer IDs ordenados y mapear la distancia redondeada
+        orden_ids = [res["_id"] for res in resultados_raw]
+        mapa_distancias = {
+            res["_id"]: int(round(res["distancia_mts"] / 1000)) 
+            for res in resultados_raw
+        }
+
+        # 3. Hidratar los modelos con Django ORM
+        actividades_db = Actividad.objects.filter(pk__in=orden_ids)
+        actividades_dict = {act.pk: act for act in actividades_db}
+
+        # 4. Reconstruir la lista respetando el orden de $geoNear
         encontradas = []
-        for actividad in candidatas:
-            ubic = actividad.ubicacion
-            if not ubic or not ubic.geo_exacta or not ubic.geo_exacta.coordinates:
-                continue
-            
-            a_lng, a_lat = ubic.geo_exacta.coordinates
-            km = distancia_aproximada_km(lat, lng, a_lat, a_lng)
-            if km <= radio:
-                encontradas.append((km, actividad))
+        for oid in orden_ids:
+            if oid in actividades_dict:
+                encontradas.append((mapa_distancias[oid], actividades_dict[oid]))
 
-        encontradas.sort(key=lambda par: (par[0], par[1].horario.inicio))
-
+        # 5. Serializar y adjuntar distancia pre-calculada
         resultado = ActividadSerializer(
-            [a for _, a in encontradas], many=True, context={"request": request}
+            [act for _, act in encontradas], many=True, context={"request": request}
         ).data
+        
         for item, (km, _) in zip(resultado, encontradas):
             item["distancia_aprox_km"] = km
 
