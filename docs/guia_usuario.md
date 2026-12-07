@@ -122,3 +122,14 @@ La plataforma contempla una funcionalidad para consultar el historial de activid
 Esta sección permite revisar información relacionada con su participación en las actividades y mantener un seguimiento de su actividad dentro de la comunidad.
 
 Se recomienda utilizar esta funcionalidad para consultar las actividades anteriores y revisar la información que se encuentre disponible en el historial.
+
+## 6. Recomendaciones de uso
+
+Para utilizar correctamente Comunidades de Sabiduría, se recomienda considerar los siguientes aspectos:
+
+- **Mantener la información actualizada:** revisar que los datos personales del perfil sean correctos.
+- **Revisar las actividades:** consultar la información y las condiciones de cada actividad antes de inscribirse.
+- **Comprobar las inscripciones:** utilizar la sección de actividades inscritas para realizar un seguimiento de la participación.
+- **Verificar la información publicada:** quienes tengan permisos para crear actividades deben comprobar que los datos ingresados sean correctos antes de publicarlas.
+- **Proteger las credenciales:** evitar compartir el correo electrónico y la contraseña utilizados para acceder a la cuenta.
+- **Permitir el acceso a la ubicación cuando corresponda:** si se desea utilizar la búsqueda geográfica mediante GPS, es necesario autorizar el acceso a la ubicación del dispositivo.
