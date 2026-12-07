@@ -119,9 +119,9 @@ Después de realizar esta acción, se recomienda verificar que la inscripción y
 
 La plataforma contempla una funcionalidad para consultar el historial de actividades del usuario.
 
-Esta sección permite revisar información relacionada con su participación en las actividades y mantener un seguimiento de su actividad dentro de la comunidad.
+A diferencia de la sección de actividades inscritas, el historial permite consultar información relacionada con actividades anteriores en las que el usuario ha participado.
 
-Se recomienda utilizar esta funcionalidad para consultar las actividades anteriores y revisar la información que se encuentre disponible en el historial.
+Se recomienda utilizar esta funcionalidad para revisar los registros disponibles y consultar la información asociada a su participación en la comunidad.
 
 ## 6. Recomendaciones de uso
 
