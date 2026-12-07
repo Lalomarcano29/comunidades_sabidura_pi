@@ -73,3 +73,26 @@ Una vez finalizada la instalación, ejecutar:
  ```
  
  Vite iniciará el servidor de desarrollo y mostrará en la terminal la dirección local para acceder a la aplicación desde el navegador.
+
+ ### 4. Aplicar migraciones
+
+Desde la carpeta raíz del proyecto y con el entorno virtual activado, ejecutar:
+
+```powershell
+python manage.py migrate
+```
+
+### 5. Aplicar migraciones
+
+Una vez completada la configuración y aplicadas las migraciones, ejecutar:
+
+```powershell
+python manage.py runserver
+```
+
+Django iniciará el servidor de desarrollo y mostrará en la terminal la dirección local de acceso al backend.
+
+```markdown
+Antes de iniciar el servidor de desarrollo, verificar que las variables de entorno del frontend estén configuradas correctamente, especialmente `VITE_API_URL` y las variables de Firebase.
+
+El frontend y el backend deben ejecutarse en terminales independientes para permitir la comunicación entre ambos servicios durante el desarrollo.
