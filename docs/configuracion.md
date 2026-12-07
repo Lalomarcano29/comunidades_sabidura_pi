@@ -97,7 +97,11 @@ En el archivo `.env` se deben configurar las siguientes variables:
 | `MONGODB_URI` | Cadena de conexión proporcionada por MongoDB Atlas. |
 | `MONGODB_NAME` | Nombre de la base de datos que utilizará la aplicación. |
 
-El proyecto utiliza `comunidades_sabiduria_dev` como nombre de base de datos de desarrollo de referencia.
+La variable `MONGODB_NAME` permite establecer explícitamente el nombre de la base de datos utilizada por el proyecto.
+
+Si esta variable no se encuentra configurada, el backend utiliza `comunidades_db` como nombre predeterminado, según la configuración definida en `core/settings.py`.
+
+Se recomienda configurar esta variable explícitamente para mantener claridad sobre la base de datos utilizada en cada entorno.
 
 ### 2.4. Conexión desde Django
 
