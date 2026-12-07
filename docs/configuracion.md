@@ -127,9 +127,17 @@ Las principales variables de entorno relacionadas son:
 | `FIREBASE_AUTH_CHECK_REVOKED` | Controla la comprobación de revocación de tokens. |
 | `FIREBASE_AUTH_CLOCK_SKEW_SECONDS` | Define el margen de diferencia de reloj considerado en la validación de autenticación. |
 
-El backend admite distintas fuentes de credenciales para inicializar Firebase Admin SDK, incluyendo archivos de credenciales y credenciales proporcionadas mediante variables de entorno.
+El backend admite distintas fuentes para obtener las credenciales necesarias para inicializar Firebase Admin SDK:
 
-El archivo de credenciales debe mantenerse localmente y nunca debe publicarse en el repositorio.
+- `FIREBASE_CREDENTIALS_FILE`: permite indicar la ruta de un archivo de credenciales.
+- `FIREBASE_CREDENTIALS_JSON`: permite proporcionar las credenciales mediante contenido JSON.
+- `FIREBASE_CREDENTIALS_DICT`: permite proporcionar las credenciales mediante una estructura de datos.
+- `FIREBASE_CREDENTIALS_PATH`: permite indicar una ruta alternativa para el archivo de credenciales.
+- **Application Default Credentials:** permite utilizar las credenciales predeterminadas del entorno cuando no se proporciona una de las fuentes anteriores.
+
+La aplicación utiliza estas fuentes para inicializar Firebase Admin SDK según la configuración disponible en el entorno de ejecución.
+
+Los archivos de credenciales deben mantenerse localmente y nunca deben publicarse en el repositorio. Tampoco se deben compartir claves privadas ni incluir credenciales administrativas en el frontend.
 
 ### 3.2. Configuración del frontend
 
