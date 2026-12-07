@@ -1,0 +1,75 @@
+﻿# Guía de instalación
+
+## Requisitos previos
+
+Para instalar y ejecutar el proyecto Comunidades de Sabiduría, es necesario contar con las siguientes herramientas:
+
+- **Python 3.14.7:** utilizado para ejecutar el backend.
+- **Node.js:** entorno necesario para ejecutar el frontend.
+- **npm:** administrador de paquetes para instalar las dependencias.
+- **Git:** herramienta para clonar y administrar el repositorio.
+- **Visual Studio Code:** editor de código recomendado.
+
+### Servicios externos requeridos
+
+El funcionamiento de la plataforma requiere acceso a los siguientes servicios:
+
+- MongoDB Atlas.
+- Firebase.
+- Cloudinary.
+
+Las credenciales y variables necesarias para conectar estos servicios deben configurarse localmente. Para conocer el procedimiento, consulta la [Guía de configuración](configuracion.md).
+
+## Instalación del backend
+
+### 1. Crear el entorno virtual
+
+Desde la carpeta raíz del proyecto, ejecutar:
+
+```bash
+python -m venv .venv
+```
+
+### 2. Activar el entorno virtual
+
+```powershell
+.venv\Scripts\Activate.ps1
+```
+
+### 3. Instalar las dependencias
+
+Con el entorno virtual activado, ejecutar:
+
+```bash
+pip install -r requirements.txt
+```
+
+Este comando instala las dependencias del backend definidas en requirements.txt.
+ 
+ 
+## Instalación del frontend
+
+### 1. Acceder a la carpeta del frontend
+ 
+Desde la carpeta raíz del proyecto, ejecutar:
+ 
+```powershell
+cd frontend
+```
+ 
+### 2. Instalar las dependencias
+ 
+Ejecutar el siguiente comando:
+        
+```bash
+npm ci
+```
+
+### 3. Iniciar el servidor de desarrollo
+Una vez finalizada la instalación, ejecutar:
+ 
+ ```bash
+ npm run dev
+ ```
+ 
+ Vite iniciará el servidor de desarrollo y mostrará en la terminal la dirección local para acceder a la aplicación desde el navegador.
