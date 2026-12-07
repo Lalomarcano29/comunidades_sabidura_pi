@@ -1,21 +1,26 @@
+# Entornos virtuales de Python
+.venv/
+venv/
+env/
+
+# Python y Django
+__pycache__/
+*.py[cod]
+db.sqlite3
+
 # React y Vite
 node_modules/
 dist/
 build/
 
-# Configuración y credenciales locales
+# Configuración, credenciales y archivos locales
 .env
 .env.local
 .env.*.local
+.env.*
+!.env.example
 *-firebase-adminsdk-*.json
-
-# Python y Django
-.venv/
-venv/
-env/
-__pycache__/
-*.py[cod]
-db.sqlite3
+*.local.*
 
 # Archivos multimedia locales
 media/

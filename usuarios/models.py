@@ -21,6 +21,8 @@ from .validators import (
     validar_nombre_persona,
     validar_rut,
     validar_telefono_cl,
+    separar_rut,
+    validar_rut_partes,
 )
 
 TIPO_CUENTA_CHOICES = [
@@ -83,35 +85,14 @@ class DatosPersona(EmbeddedModel):
 
 
 class DatosEntidad(EmbeddedModel):
+    rut = models.CharField(max_length=12, default="")
     razon_social = models.CharField(max_length=200, validators=[validar_nombre_mostrar])
     fecha_creacion = models.DateField()
-    certificado_vigencia = EmbeddedModelField(DocumentoPrivado, null=True, blank=True, default=None)
-    documento_representacion = EmbeddedModelField(DocumentoPrivado, null=True, blank=True, default=None)
-    otros_antecedentes = EmbeddedModelField(DocumentoPrivado, null=True, blank=True, default=None)
-
-    def full_clean(self, exclude=None, validate_unique=True, validate_constraints=True):
-        try:
-            super().full_clean(
-                exclude=exclude,
-                validate_unique=validate_unique,
-                validate_constraints=validate_constraints,
-            )
-        except ValidationError as exc:
-            if not hasattr(exc, "error_dict"):
-                raise
-            opcionales = ("certificado_vigencia", "documento_representacion", "otros_antecedentes")
-            errores_reales = {
-                campo: msgs
-                for campo, msgs in exc.error_dict.items()
-                if not (campo in opcionales and getattr(self, campo, None) is None)
-            }
-            if errores_reales:
-                raise ValidationError(errores_reales)
 
 
 class DocumentosVerificacion(EmbeddedModel):
     erut = EmbeddedModelField(DocumentoPrivado, null=True, blank=True, default=None)
-    representacion_legal = EmbeddedModelField(DocumentoPrivado, null=True, blank=True, default=None)
+    documento_representacion = EmbeddedModelField(DocumentoPrivado, null=True, blank=True, default=None)
     cedula_anverso = EmbeddedModelField(DocumentoPrivado, null=True, blank=True, default=None)
     cedula_reverso = EmbeddedModelField(DocumentoPrivado, null=True, blank=True, default=None)
 
@@ -125,7 +106,7 @@ class DocumentosVerificacion(EmbeddedModel):
         except ValidationError as exc:
             if not hasattr(exc, "error_dict"):
                 raise
-            opcionales = ("erut", "representacion_legal", "cedula_anverso", "cedula_reverso")
+            opcionales = ("erut", "documento_representacion", "cedula_anverso", "cedula_reverso")
             errores_reales = {
                 campo: msgs
                 for campo, msgs in exc.error_dict.items()
@@ -163,13 +144,41 @@ class VerificacionPublicador(EmbeddedModel):
         except ValidationError as exc:
             if not hasattr(exc, "error_dict"):
                 raise
-            errores_reales = {
-                campo: msgs
-                for campo, msgs in exc.error_dict.items()
-                if not (campo == "revision_admin" and getattr(self, "revision_admin", None) is None)
-            }
+            errores_reales = {}
+            for campo, msgs in exc.error_dict.items():
+                if campo == "revision_admin" and getattr(self, "revision_admin", None) is None:
+                    continue
+                if campo == "documentos" and self.documentos is not None:
+                    campos_doc = ("erut", "documento_representacion", "cedula_anverso", "cedula_reverso")
+                    docs_validos = all(
+                        getattr(self.documentos, f, None) is None
+                        or isinstance(getattr(self.documentos, f, None), DocumentoPrivado)
+                        for f in campos_doc
+                    )
+                    if docs_validos:
+                        continue
+                errores_reales[campo] = msgs
             if errores_reales:
                 raise ValidationError(errores_reales)
+
+    @property
+    def rut_numero(self) -> int | None:
+        try:
+            partes = separar_rut(self.rut) if self.rut else None
+            return partes[0] if partes else None
+        except ValidationError:
+            return None
+
+    @property
+    def rut_dv(self) -> str | None:
+        try:
+            partes = separar_rut(self.rut) if self.rut else None
+            return partes[1] if partes else None
+        except ValidationError:
+            return None
+
+    def set_rut_partes(self, numero: int, dv: str) -> None:
+        self.rut = validar_rut_partes(numero, dv)
 
 
 class Creador(EmbeddedModel):
@@ -345,7 +354,7 @@ class Usuario(models.Model):
     datos_persona = EmbeddedModelField(DatosPersona, null=True, blank=True, default=None)
     datos_entidad = EmbeddedModelField(DatosEntidad, null=True, blank=True, default=None)
     verificacion_publicador = EmbeddedModelField(VerificacionPublicador, null=True, blank=True, default=None)
-
+    privacidad_aceptada_en = models.DateTimeField(null=True, blank=True)
     actividades_favoritas = ArrayField(ObjectIdField(), default=list, blank=True)
     is_active = models.BooleanField(default=True)
     fecha_registro = models.DateTimeField(default=timezone.now)
@@ -410,12 +419,15 @@ class Usuario(models.Model):
                     errores["verificacion_publicador"] = exc.messages
 
         if self.rol == self.Rol.PUBLICADOR:
-            if (
-                not verificacion
-                or verificacion.estado != VerificacionPublicador.Estado.APROBADA
-                or not verificacion.rut
-            ):
-                errores["rol"] = "Un publicador requiere verificación aprobada y RUT."
+            if not verificacion or verificacion.estado != VerificacionPublicador.Estado.APROBADA:
+                errores["rol"] = "Se requiere verificación aprobada para ser publicador."
+            
+            if self.tipo_cuenta == self.TipoCuenta.PERSONA:
+                if not verificacion or not verificacion.rut:
+                    errores["verificacion_publicador"] = "Una persona requiere RUT en su verificación para publicar."
+            else:
+                if not self.datos_entidad or not self.datos_entidad.rut:
+                    errores["datos_entidad"] = "Una organización requiere RUT para publicar."
 
         if errores:
             raise ValidationError(errores)
@@ -434,8 +446,11 @@ class Usuario(models.Model):
         if (campos is None or "datos_persona" in campos) and self.datos_persona:
             self.datos_persona.nombres = limpiar_espacios(self.datos_persona.nombres)
             self.datos_persona.apellidos = limpiar_espacios(self.datos_persona.apellidos)
+            
         if (campos is None or "datos_entidad" in campos) and self.datos_entidad:
             self.datos_entidad.razon_social = limpiar_espacios(self.datos_entidad.razon_social)
+            self.datos_entidad.rut = normalizar_rut(self.datos_entidad.rut) or ""
+            
         if (campos is None or "verificacion_publicador" in campos) and self.verificacion_publicador:
             self.verificacion_publicador.rut = (
                 normalizar_rut(self.verificacion_publicador.rut) or None
@@ -444,6 +459,36 @@ class Usuario(models.Model):
         if campos is None:
             self.clean()
         super().save(*args, **kwargs)
+
+    def full_clean(self, exclude=None, validate_unique=True, validate_constraints=True):
+        try:
+            super().full_clean(
+                exclude=exclude,
+                validate_unique=validate_unique,
+                validate_constraints=validate_constraints,
+            )
+        except ValidationError as exc:
+            if not hasattr(exc, "error_dict"):
+                raise
+            errores_reales = {}
+            msg_bug_mongo = (
+                "Expected instance of type <class 'usuarios.models.DocumentoPrivado'>, not <class 'NoneType'>."
+            )
+            docs = getattr(self.verificacion_publicador, "documentos", None)
+            docs_validos = docs is not None and all(
+                getattr(docs, f, None) is None
+                or isinstance(getattr(docs, f, None), DocumentoPrivado)
+                for f in ("erut", "documento_representacion", "cedula_anverso", "cedula_reverso")
+            )
+            for campo, msgs in exc.error_dict.items():
+                if campo == "verificacion_publicador" and docs_validos:
+                    filtrados = [m for m in msgs if getattr(m, "message", str(m)) != msg_bug_mongo]
+                    if filtrados:
+                        errores_reales[campo] = filtrados
+                    continue
+                errores_reales[campo] = msgs
+            if errores_reales:
+                raise ValidationError(errores_reales)
 
 
 class Actividad(models.Model):
