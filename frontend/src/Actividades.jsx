@@ -74,6 +74,10 @@ export default function Actividades({
   const [categorias, setCategorias] = useState([]);
   const [cargando, setCargando] = useState(true);
   const [mensajeError, setMensajeError] = useState("");
+  const ultimaConsultaCatalogo = useRef({
+    usarCercania: false,
+    comunaParam: "",
+  });
   const [mensajeAccion, setMensajeAccion] = useState("");
   const [errorAccion, setErrorAccion] = useState(false);
   const [resultadoInscripcion, setResultadoInscripcion] = useState(null);
@@ -251,6 +255,7 @@ export default function Actividades({
 
   const cargarDatosIniciales = useCallback(
     async ({ usarCercania = false, comunaParam = "", signal } = {}) => {
+      ultimaConsultaCatalogo.current = { usarCercania, comunaParam };
       setCargando(true);
       setMensajeError("");
 
@@ -278,7 +283,9 @@ export default function Actividades({
       } catch (error) {
         if (signal?.aborted) return;
         setMensajeError(
-          error.message || "No se pudieron cargar las actividades.",
+          error instanceof TypeError
+            ? "No pudimos conectarnos. Puedes volver a intentarlo."
+            : error.message || "No se pudieron cargar las actividades.",
         );
       } finally {
         if (!signal?.aborted) {
@@ -1509,18 +1516,21 @@ export default function Actividades({
             </section>
 
             {mensajeError && (
-              <p role="alert" className="perfil-alerta-error">
-                {mensajeError}
-              </p>
-            )}
-
-            {!cargando && !mensajeError && (
-              <p className="tarjeta-subtitulo" role="status">
-                {actividadesFiltradas.length}{" "}
-                {actividadesFiltradas.length === 1
-                  ? "actividad encontrada"
-                  : "actividades encontradas"}
-              </p>
+              <div className="perfil-bloque-stack">
+                <p role="alert" className="perfil-alerta-error">
+                  {mensajeError}
+                </p>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={cargando}
+                  onClick={() =>
+                    cargarDatosIniciales(ultimaConsultaCatalogo.current)
+                  }
+                >
+                  Reintentar
+                </button>
+              </div>
             )}
 
             {cargando ? (
