@@ -40,7 +40,7 @@ El proyecto utiliza las siguientes tecnologías:
 
 ### Servicios externos
 - **Firebase Authentication:** servicio utilizado para la autenticación de usuarios.
-- **Cloud Firestore:** servicio utilizado para funcionalidades relacionadas con las salas de actividades y sus mensajes.
+- **Cloud Firestore:** servicio utilizado como infraestructura de almacenamiento para las salas de actividades y sus mensajes.
 - **Cloudinary:** servicio utilizado para almacenar y gestionar imágenes.
 
 ## Funcionalidades principales
