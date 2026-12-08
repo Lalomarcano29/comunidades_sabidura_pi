@@ -1,5 +1,6 @@
 import { obtenerImagenActividad } from "./utils/imagenesActividades.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   actualizarActividad,
   buscarActividadesCercanas,
@@ -59,6 +60,7 @@ export default function Actividades({
   abrirInscritasInicial = false,
   avisoExterno = "",
 }) {
+  const navegar = useNavigate();
   const { obtenerTokenValido, renovarToken } = useAuth();
 
   const [actividades, setActividades] = useState([]);
@@ -68,9 +70,7 @@ export default function Actividades({
   const [mensajeAccion, setMensajeAccion] = useState("");
   const [errorAccion, setErrorAccion] = useState(false);
   const [resultadoInscripcion, setResultadoInscripcion] = useState(null);
-  const [soloMisInscripciones, setSoloMisInscripciones] = useState(
-    Boolean(abrirInscritasInicial),
-  );
+  const soloMisInscripciones = abrirInscritasInicial;
   const [actividadEnProcesoId, setActividadEnProcesoId] = useState(null);
   const [actividadDetalleId, setActividadDetalleId] = useState(null);
   const [actividadACancelarInscripcion, setActividadACancelarInscripcion] =
@@ -543,7 +543,6 @@ export default function Actividades({
     setBusqueda("");
     setCategoriaSeleccionada("todas");
     setComunaFiltro("");
-    setSoloMisInscripciones(false);
     setModoCercania(false);
     setEstadoUbicacion("");
     setMensajeAccion("");
@@ -643,8 +642,8 @@ export default function Actividades({
               : ""
           }`}
           onClick={() => {
-            setSoloMisInscripciones(false);
             setActividadDetalleId(null);
+            if (soloMisInscripciones) navegar("/actividades");
           }}
         >
           <IconoSilueta nombre="explorar" />
@@ -657,8 +656,8 @@ export default function Actividades({
             soloMisInscripciones ? "app-bottom-nav__btn--activa" : ""
           }`}
           onClick={() => {
-            setSoloMisInscripciones(true);
             setActividadDetalleId(null);
+            if (!soloMisInscripciones) navegar("/mis-inscripciones");
           }}
         >
           <IconoSilueta nombre="inscritas" />
@@ -806,8 +805,8 @@ export default function Actividades({
                   className="btn-primary"
                   onClick={() => {
                     setActividadDetalleId(null);
-                    setSoloMisInscripciones(true);
                     cerrarDialogoResultado();
+                    if (!soloMisInscripciones) navegar("/mis-inscripciones");
                   }}
                 >
                   Ver mis inscripciones
@@ -1204,7 +1203,11 @@ export default function Actividades({
               <p className="tarjeta-subtitulo">
                 Explora el catálogo e inscríbete en alguna actividad disponible.
               </p>
-              <button type="button" className="btn-secondary" onClick={() => setSoloMisInscripciones(false)}>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => navegar("/actividades")}
+              >
                 Ver catálogo
               </button>
             </section>
