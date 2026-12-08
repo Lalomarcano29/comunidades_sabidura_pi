@@ -59,6 +59,15 @@ from .serializers import (
     AdminReporteSerializer,
     BloquearActividadSerializer,
     ResolverReporteSerializer,
+    AdminUsuarioListSerializer,
+    DesactivarUsuarioSerializer,
+    AdminTaxonomiaSerializer,
+    AdminTaxonomiaCreateSerializer,
+    AdminTaxonomiaUpdateSerializer,
+    AdminOrganizacionListSerializer,
+    AprobarOrganizacionSerializer,
+    RechazarOrganizacionSerializer,
+    RevocarOrganizacionSerializer
 )
 from .services import (
     ActividadNoDisponible,
@@ -80,6 +89,16 @@ from .services import (
     ActividadYaBloqueada,
     ReporteNoEncontrado,
     ReporteYaResuelto,
+    OrganizacionInvalida,
+    TaxonomiaDuplicada,
+    desactivar_usuario_admin,
+    reactivar_usuario_admin,
+    crear_taxonomia_admin,
+    actualizar_taxonomia_admin,
+    aprobar_organizacion,
+    rechazar_organizacion,
+    revocar_organizacion,
+    generar_url_firmada,
     bloquear_actividad,
     resolver_reporte,
     agregar_miembro_chat,
@@ -1660,3 +1679,377 @@ class AdminActividadBloquearView(APIView):
             return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
 
         return Response(ActividadSerializer(actividad, context={"request": request}).data, status=status.HTTP_200_OK)
+
+
+class AdminUsuarioListView(APIView):
+    permission_classes = [IsAuthenticated, EsAdmin]
+
+    @extend_schema(
+        summary="Listar y buscar usuarios (Admin)",
+        description="Búsqueda paginada de cuentas por nombre o correo, filtrable por tipo_cuenta, rol y activo.",
+        parameters=[
+            OpenApiParameter(name="q", type=str, location=OpenApiParameter.QUERY, required=False),
+            OpenApiParameter(name="tipo_cuenta", type=str, location=OpenApiParameter.QUERY, required=False, enum=[c for c, _ in Usuario.TipoCuenta.choices]),
+            OpenApiParameter(name="rol", type=str, location=OpenApiParameter.QUERY, required=False, enum=[c for c, _ in Usuario.Rol.choices]),
+            OpenApiParameter(name="activo", type=bool, location=OpenApiParameter.QUERY, required=False),
+            OpenApiParameter(name="page", type=int, location=OpenApiParameter.QUERY, required=False, default=1),
+            OpenApiParameter(name="page_size", type=int, location=OpenApiParameter.QUERY, required=False, default=20),
+        ],
+        responses=respuestas_http({200: AdminUsuarioListSerializer(many=True)}),
+    )
+    def get(self, request):
+        filtros = {}
+        tipo_cuenta = (request.query_params.get("tipo_cuenta") or "").strip().lower()
+        if tipo_cuenta:
+            if tipo_cuenta not in {c for c, _ in Usuario.TipoCuenta.choices}:
+                return Response({"tipo_cuenta": ["Tipo de cuenta inválido."]}, status=status.HTTP_400_BAD_REQUEST)
+            filtros["tipo_cuenta"] = tipo_cuenta
+
+        rol = (request.query_params.get("rol") or "").strip().lower()
+        if rol:
+            if rol not in {c for c, _ in Usuario.Rol.choices}:
+                return Response({"rol": ["Rol inválido."]}, status=status.HTTP_400_BAD_REQUEST)
+            filtros["rol"] = rol
+
+        activo_raw = request.query_params.get("activo")
+        if activo_raw is not None and str(activo_raw).strip() != "":
+            activo_str = str(activo_raw).strip().lower()
+            if activo_str in ("true", "1"):
+                filtros["is_active"] = True
+            elif activo_str in ("false", "0"):
+                filtros["is_active"] = False
+            else:
+                return Response({"activo": ["Use 'true' o 'false'."]}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            page = max(int(request.query_params.get("page", 1)), 1)
+            page_size = min(max(int(request.query_params.get("page_size", 20)), 1), 100)
+        except (TypeError, ValueError):
+            return Response({"detail": "Parámetros de paginación inválidos."}, status=status.HTTP_400_BAD_REQUEST)
+
+        qs = Usuario.objects.filter(**filtros).order_by("-fecha_registro")
+        q = limpiar_espacios(str(request.query_params.get("q") or ""))
+        if q:
+            qs = qs.filter(Q(nombre_mostrar__icontains=q) | Q(correo__icontains=q))
+
+        total = qs.count()
+        inicio = (page - 1) * page_size
+        items = list(qs[inicio : inicio + page_size])
+
+        return Response(
+            {
+                "count": total,
+                "page": page,
+                "page_size": page_size,
+                "results": AdminUsuarioListSerializer(items, many=True).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class AdminUsuarioDesactivarView(APIView):
+    permission_classes = [IsAuthenticated, EsAdmin]
+
+    @extend_schema(
+        summary="Desactivar cuenta de usuario (Admin)",
+        description="Marca is_active=False, deshabilita en Firebase y revoca tokens. Un admin no puede desactivarse a sí mismo.",
+        request=DesactivarUsuarioSerializer,
+        responses=respuestas_http({200: AdminUsuarioListSerializer}),
+    )
+    def post(self, request, usuario_id):
+        try:
+            oid = ObjectId(str(usuario_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "ID de usuario inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = DesactivarUsuarioSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            usuario = desactivar_usuario_admin(oid, request.user, serializer.validated_data["motivo"])
+        except ElementoReportadoNoEncontrado as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except AccionModeracionInvalida as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(AdminUsuarioListSerializer(usuario).data, status=status.HTTP_200_OK)
+
+
+class AdminUsuarioReactivarView(APIView):
+    permission_classes = [IsAuthenticated, EsAdmin]
+
+    @extend_schema(
+        summary="Reactivar cuenta de usuario (Admin)",
+        description="Marca is_active=True y vuelve a habilitar el acceso en Firebase Auth.",
+        request=None,
+        responses=respuestas_http({200: AdminUsuarioListSerializer}),
+    )
+    def post(self, request, usuario_id):
+        try:
+            oid = ObjectId(str(usuario_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "ID de usuario inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            usuario = reactivar_usuario_admin(oid, request.user)
+        except ElementoReportadoNoEncontrado as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response(AdminUsuarioListSerializer(usuario).data, status=status.HTTP_200_OK)
+
+
+class AdminTaxonomiaListCreateView(APIView):
+    permission_classes = [IsAuthenticated, EsAdmin]
+
+    @extend_schema(
+        summary="Listar todas las taxonomías (Admin)",
+        description="Lista taxonomías activas e inactivas, filtrable por ?tipo=.",
+        parameters=[
+            OpenApiParameter(name="tipo", type=str, location=OpenApiParameter.QUERY, required=False, enum=[c for c, _ in Taxonomia.Tipo.choices]),
+        ],
+        responses=respuestas_http({200: AdminTaxonomiaSerializer(many=True)}),
+    )
+    def get(self, request):
+        tipo = (request.query_params.get("tipo") or "").strip().lower()
+        qs = Taxonomia.objects.all().order_by("tipo", "nombre")
+        if tipo:
+            if tipo not in {c for c, _ in Taxonomia.Tipo.choices}:
+                return Response({"tipo": ["Tipo de taxonomía inválido."]}, status=status.HTTP_400_BAD_REQUEST)
+            qs = qs.filter(tipo=tipo)
+        return Response(AdminTaxonomiaSerializer(qs, many=True).data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        summary="Crear taxonomía (Admin)",
+        description="Crea una nueva taxonomía. Responde 409 si ya existe (tipo + slug).",
+        request=AdminTaxonomiaCreateSerializer,
+        responses=respuestas_http({
+            201: AdminTaxonomiaSerializer,
+            409: OpenApiResponse(description="409 Conflict: Nombre duplicado en este tipo."),
+        }),
+    )
+    def post(self, request):
+        serializer = AdminTaxonomiaCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        datos = serializer.validated_data
+
+        try:
+            tax = crear_taxonomia_admin(
+                admin=request.user,
+                tipo=datos["tipo"],
+                nombre=datos["nombre"],
+                descripcion=datos.get("descripcion", ""),
+                activa=datos.get("activa", True),
+            )
+        except TaxonomiaDuplicada as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        except ErrorServicio as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(AdminTaxonomiaSerializer(tax).data, status=status.HTTP_201_CREATED)
+
+
+class AdminTaxonomiaUpdateView(APIView):
+    permission_classes = [IsAuthenticated, EsAdmin]
+
+    @extend_schema(
+        summary="Editar o desactivar taxonomía (Admin)",
+        description="Actualiza nombre, descripción o estado activo. Responde 409 si el nuevo nombre choca con otra del mismo tipo.",
+        request=AdminTaxonomiaUpdateSerializer,
+        responses=respuestas_http({
+            200: AdminTaxonomiaSerializer,
+            404: OpenApiResponse(description="404 Not Found: Taxonomía no encontrada."),
+            409: OpenApiResponse(description="409 Conflict: Nombre duplicado en este tipo."),
+        }),
+    )
+    def patch(self, request, taxonomia_id):
+        try:
+            oid = ObjectId(str(taxonomia_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "ID de taxonomía inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = AdminTaxonomiaUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            tax = actualizar_taxonomia_admin(oid, serializer.validated_data)
+        except ElementoReportadoNoEncontrado as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except TaxonomiaDuplicada as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        except ErrorServicio as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(AdminTaxonomiaSerializer(tax).data, status=status.HTTP_200_OK)
+
+
+class AdminOrganizacionListView(APIView):
+    permission_classes = [IsAuthenticated, EsAdmin]
+
+    @extend_schema(
+        summary="Listar solicitudes de organizaciones (Admin)",
+        description="Lista empresas/instituciones con solicitud de verificación, filtrable por ?estado=pendiente|aprobada|rechazada.",
+        parameters=[
+            OpenApiParameter(
+                name="estado",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                enum=[c for c, _ in VerificacionPublicador.Estado.choices],
+            ),
+        ],
+        responses=respuestas_http({200: AdminOrganizacionListSerializer(many=True)}),
+    )
+    def get(self, request):
+        estado = (request.query_params.get("estado") or "").strip().lower()
+        filtros = {
+            "tipo_cuenta__in": [Usuario.TipoCuenta.EMPRESA, Usuario.TipoCuenta.INSTITUCION],
+            "verificacion_publicador__isnull": False,
+        }
+        if estado:
+            if estado not in {c for c, _ in VerificacionPublicador.Estado.choices}:
+                return Response(
+                    {"estado": ["Estado inválido. Use: pendiente, aprobada o rechazada."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            filtros["verificacion_publicador__estado"] = estado
+
+        orgs = list(Usuario.objects.filter(**filtros))
+        orgs.sort(
+            key=lambda o: o.verificacion_publicador.fecha_solicitud if o.verificacion_publicador else o.fecha_registro,
+            reverse=True,
+        )
+        return Response(AdminOrganizacionListSerializer(orgs, many=True).data, status=status.HTTP_200_OK)
+
+
+class AdminOrganizacionDetalleView(APIView):
+    permission_classes = [IsAuthenticated, EsAdmin]
+
+    @extend_schema(
+        summary="Detalle y documentos firmados de organización (Admin)",
+        description="Genera URLs firmadas de Cloudinary (5 min de vigencia) al vuelo. Nunca se guardan ni se loguean.",
+        responses=respuestas_http({
+            200: OpenApiResponse(description="200 OK: Detalle de la organización con URLs firmadas temporales."),
+            404: OpenApiResponse(description="404 Not Found: Organización no encontrada."),
+        }),
+    )
+    def get(self, request, usuario_id):
+        try:
+            oid = ObjectId(str(usuario_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "ID de organización inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
+        org = Usuario.objects.filter(
+            pk=oid,
+            tipo_cuenta__in=[Usuario.TipoCuenta.EMPRESA, Usuario.TipoCuenta.INSTITUCION],
+        ).first()
+        if not org:
+            return Response({"detail": "Organización no encontrada."}, status=status.HTTP_404_NOT_FOUND)
+
+        documentos_firmados = {}
+        docs = org.verificacion_publicador.documentos if org.verificacion_publicador else None
+        if docs:
+            for campo in ("erut", "documento_representacion", "cedula_anverso", "cedula_reverso"):
+                doc = getattr(docs, campo, None)
+                if doc:
+                    documentos_firmados[campo] = {
+                        "formato": doc.formato,
+                        "subido_en": doc.subido_en,
+                        "url_firmada": generar_url_firmada(doc, segundos=300),
+                    }
+
+        datos = AdminOrganizacionListSerializer(org).data
+        datos["observacion"] = (
+            org.verificacion_publicador.revision_admin.observacion
+            if org.verificacion_publicador and org.verificacion_publicador.revision_admin
+            else ""
+        )
+        datos["documentos"] = documentos_firmados
+
+        respuesta = Response(datos, status=status.HTTP_200_OK)
+        respuesta["Cache-Control"] = "no-store"
+        return respuesta
+
+
+class AdminOrganizacionAprobarView(APIView):
+    permission_classes = [IsAuthenticated, EsAdmin]
+
+    @extend_schema(
+        summary="Aprobar organización (Admin)",
+        description="Cambia verificación a 'aprobada', registra revisión y promueve rol a 'publicador'.",
+        request=AprobarOrganizacionSerializer,
+        responses=respuestas_http({200: AdminOrganizacionListSerializer}),
+    )
+    def post(self, request, usuario_id):
+        try:
+            oid = ObjectId(str(usuario_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "ID de organización inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = AprobarOrganizacionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            org = aprobar_organizacion(oid, request.user, serializer.validated_data.get("observacion", ""))
+        except ElementoReportadoNoEncontrado as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except (OrganizacionInvalida, DjangoValidationError) as exc:
+            detalle = exc.message_dict if hasattr(exc, "message_dict") else {"detail": str(exc)}
+            return Response(detalle, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(AdminOrganizacionListSerializer(org).data, status=status.HTTP_200_OK)
+
+
+class AdminOrganizacionRechazarView(APIView):
+    permission_classes = [IsAuthenticated, EsAdmin]
+
+    @extend_schema(
+        summary="Rechazar organización (Admin)",
+        description="Cambia verificación a 'rechazada' guardando el motivo obligatorio.",
+        request=RechazarOrganizacionSerializer,
+        responses=respuestas_http({200: AdminOrganizacionListSerializer}),
+    )
+    def post(self, request, usuario_id):
+        try:
+            oid = ObjectId(str(usuario_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "ID de organización inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = RechazarOrganizacionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            org = rechazar_organizacion(oid, request.user, serializer.validated_data["motivo"])
+        except ElementoReportadoNoEncontrado as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except OrganizacionInvalida as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(AdminOrganizacionListSerializer(org).data, status=status.HTTP_200_OK)
+
+
+class AdminOrganizacionRevocarView(APIView):
+    permission_classes = [IsAuthenticated, EsAdmin]
+
+    @extend_schema(
+        summary="Revocar permiso de publicador a organización (Admin)",
+        description="Devuelve el rol de la organización a 'cliente' para que deje de poder publicar.",
+        request=RevocarOrganizacionSerializer,
+        responses=respuestas_http({200: AdminOrganizacionListSerializer}),
+    )
+    def post(self, request, usuario_id):
+        try:
+            oid = ObjectId(str(usuario_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "ID de organización inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = RevocarOrganizacionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            org = revocar_organizacion(oid, request.user, serializer.validated_data.get("motivo", ""))
+        except ElementoReportadoNoEncontrado as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except OrganizacionInvalida as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(AdminOrganizacionListSerializer(org).data, status=status.HTTP_200_OK)

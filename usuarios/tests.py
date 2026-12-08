@@ -1590,3 +1590,228 @@ class AutorizacionSeguridadTestCase(TransactionTestCase):
             format="json",
         )
         self.assertEqual(r_cerc.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class AdminPanelUsuariosTaxonomiasTestCase(TransactionTestCase):
+    """Pruebas HU-031: gestión de usuarios y taxonomías por admin."""
+
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Taxonomia.objects.all().delete()
+        Usuario.objects.all().delete()
+        self.client = APIClient()
+        fecha_nac = date(1990, 1, 1)
+
+        self.admin = Usuario.objects.create(
+            firebase_uid="uid_admin_hu031",
+            correo="admin31@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            rol=Usuario.Rol.ADMIN,
+            nombre_mostrar="Admin Panel",
+            datos_persona=DatosPersona(nombres="Admin", apellidos="Panel", fecha_nacimiento=fecha_nac),
+        )
+        self.usuario = Usuario.objects.create(
+            firebase_uid="uid_user_hu031",
+            correo="maria@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            rol=Usuario.Rol.CLIENTE,
+            nombre_mostrar="María López",
+            datos_persona=DatosPersona(nombres="María", apellidos="López", fecha_nacimiento=fecha_nac),
+        )
+
+    def test_usuario_normal_recibe_403(self):
+        self.client.force_authenticate(user=self.usuario)
+        self.assertEqual(self.client.get(reverse("admin-usuarios-list")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("admin-taxonomias-list-create")).status_code, 403)
+
+    @patch("usuarios.services.crear_notificacion_usuario")
+    @patch("usuarios.services.fb_auth.update_user")
+    @patch("usuarios.services.fb_auth.revoke_refresh_tokens")
+    @patch("usuarios.services._firebase_app")
+    def test_buscar_desactivar_reactivar_usuario_y_no_autodesactivarse(
+        self, mock_app, mock_revoke, mock_update, mock_notif
+    ):
+        self.client.force_authenticate(user=self.admin)
+
+        # Buscar por nombre/correo
+        r_busq = self.client.get(reverse("admin-usuarios-list"), {"q": "maria"})
+        self.assertEqual(r_busq.status_code, 200)
+        self.assertEqual(r_busq.data["count"], 1)
+
+        # No puede desactivarse a sí mismo -> 400
+        r_self = self.client.post(
+            reverse("admin-usuarios-desactivar", args=[str(self.admin.pk)]),
+            {"motivo": "Intento de autodesactivación"},
+            format="json",
+        )
+        self.assertEqual(r_self.status_code, 400)
+
+        # Desactivar otro usuario
+        r_des = self.client.post(
+            reverse("admin-usuarios-desactivar", args=[str(self.usuario.pk)]),
+            {"motivo": "Incumplimiento reiterado"},
+            format="json",
+        )
+        self.assertEqual(r_des.status_code, 200)
+        self.usuario.refresh_from_db()
+        self.assertFalse(self.usuario.is_active)
+
+        # Reactivar usuario
+        r_reac = self.client.post(reverse("admin-usuarios-reactivar", args=[str(self.usuario.pk)]))
+        self.assertEqual(r_reac.status_code, 200)
+        self.usuario.refresh_from_db()
+        self.assertTrue(self.usuario.is_active)
+
+    def test_crud_taxonomias_y_duplicado_409(self):
+        self.client.force_authenticate(user=self.admin)
+        url = reverse("admin-taxonomias-list-create")
+
+        r1 = self.client.post(url, {"tipo": "categoria", "nombre": "Música"}, format="json")
+        self.assertEqual(r1.status_code, 201)
+        tax_id = r1.data["id"]
+
+        # Duplicado (mismo tipo + slug) -> 409
+        r_dup = self.client.post(url, {"tipo": "categoria", "nombre": "Musica"}, format="json")
+        self.assertEqual(r_dup.status_code, 409)
+
+        # Desactivar -> desaparece de GET /api/taxonomias/?tipo=categoria
+        r_patch = self.client.patch(
+            reverse("admin-taxonomias-update", args=[tax_id]),
+            {"activa": False},
+            format="json",
+        )
+        self.assertEqual(r_patch.status_code, 200)
+        self.assertFalse(r_patch.data["activa"])
+
+        r_pub = self.client.get(reverse("taxonomias-list"), {"tipo": "categoria"})
+        self.assertEqual(r_pub.status_code, 200)
+        self.assertEqual(len(r_pub.data), 0)
+
+
+class AdminOrganizacionesTestCase(TransactionTestCase):
+    """Pruebas HU-037: revisión, URLs firmadas, aprobación, rechazo y revocación de organizaciones."""
+
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Usuario.objects.all().delete()
+        self.client = APIClient()
+
+        from usuarios.models import DocumentosVerificacion, VerificacionPublicador
+
+        self.admin = Usuario.objects.create(
+            firebase_uid="uid_admin_hu037",
+            correo="admin37@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            rol=Usuario.Rol.ADMIN,
+            nombre_mostrar="Admin Org",
+            datos_persona=DatosPersona(nombres="Admin", apellidos="Org", fecha_nacimiento=date(1990, 1, 1)),
+        )
+        self.org = Usuario.objects.create(
+            firebase_uid="uid_org_hu037",
+            correo="org37@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.EMPRESA,
+            rol=Usuario.Rol.CLIENTE,
+            nombre_mostrar="Fundación Sabiduría",
+            datos_entidad=DatosEntidad(
+                rut="76111222-3", razon_social="Fundación Sabiduría", fecha_creacion=date(2019, 1, 1)
+            ),
+            verificacion_publicador=VerificacionPublicador(
+                estado=VerificacionPublicador.Estado.PENDIENTE,
+                documentos=DocumentosVerificacion(
+                    erut=DocumentoPrivado(public_id="verif/erut1", resource_type="raw", formato="pdf"),
+                    documento_representacion=DocumentoPrivado(public_id="verif/rep1", resource_type="raw", formato="pdf"),
+                    cedula_anverso=DocumentoPrivado(public_id="verif/anv1", resource_type="image", formato="jpg"),
+                    cedula_reverso=DocumentoPrivado(public_id="verif/rev1", resource_type="image", formato="jpg"),
+                ),
+            ),
+        )
+
+    @patch("usuarios.views.generar_url_firmada", return_value="https://cloudinary.test/firmada?exp=300")
+    @patch("usuarios.services.crear_notificacion_usuario")
+    def test_flujo_completo_organizacion(self, mock_notif, mock_url):
+        self.client.force_authenticate(user=self.admin)
+
+        # 1. Listar pendientes
+        r_list = self.client.get(reverse("admin-organizaciones-list"), {"estado": "pendiente"})
+        self.assertEqual(r_list.status_code, 200)
+        self.assertEqual(len(r_list.data), 1)
+
+        # 2. Detalle con URL firmada temporal y Cache-Control: no-store
+        r_det = self.client.get(reverse("admin-organizaciones-detalle", args=[str(self.org.pk)]))
+        self.assertEqual(r_det.status_code, 200)
+        self.assertEqual(r_det.headers.get("Cache-Control"), "no-store")
+        self.assertEqual(r_det.data["documentos"]["erut"]["url_firmada"], "https://cloudinary.test/firmada?exp=300")
+
+        # 3. Aprobar -> rol publicador
+        r_ap = self.client.post(
+            reverse("admin-organizaciones-aprobar", args=[str(self.org.pk)]),
+            {"observacion": "Documentos conformes"},
+            format="json",
+        )
+        self.assertEqual(r_ap.status_code, 200)
+        self.org.refresh_from_db()
+        self.assertEqual(self.org.rol, Usuario.Rol.PUBLICADOR)
+        self.assertEqual(self.org.verificacion_publicador.estado, "aprobada")
+
+        # 4. Revocar -> rol vuelve a cliente
+        r_rev = self.client.post(
+            reverse("admin-organizaciones-revocar", args=[str(self.org.pk)]),
+            {"motivo": "Incumplimiento de términos"},
+            format="json",
+        )
+        self.assertEqual(r_rev.status_code, 200)
+        self.org.refresh_from_db()
+        self.assertEqual(self.org.rol, Usuario.Rol.CLIENTE)
+
+        # 5. Rechazar sin motivo -> 400; con motivo -> 200
+        self.assertEqual(
+            self.client.post(reverse("admin-organizaciones-rechazar", args=[str(self.org.pk)]), {}, format="json").status_code,
+            400,
+        )
+        r_rec = self.client.post(
+            reverse("admin-organizaciones-rechazar", args=[str(self.org.pk)]),
+            {"motivo": "e-RUT ilegible"},
+            format="json",
+        )
+        self.assertEqual(r_rec.status_code, 200)
+        self.org.refresh_from_db()
+        self.assertEqual(self.org.verificacion_publicador.estado, "rechazada")
+        self.assertEqual(self.org.verificacion_publicador.revision_admin.observacion, "e-RUT ilegible")
+
+
+class CrearAdminCommandTestCase(TransactionTestCase):
+    """Pruebas HU-038: comando manage.py crear_admin."""
+
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Usuario.objects.all().delete()
+
+    @patch("usuarios.management.commands.crear_admin.getpass.getpass", side_effect=["claveSegura123", "claveSegura123"])
+    @patch("usuarios.management.commands.crear_admin.fb_auth.create_user")
+    @patch("usuarios.management.commands.crear_admin.fb_auth.get_user_by_email")
+    @patch("usuarios.management.commands.crear_admin._firebase_app")
+    def test_crear_admin_nuevo_y_promover_existente(self, mock_app, mock_get_email, mock_create, mock_getpass):
+        from django.core.management import call_command
+        from firebase_admin import auth as fb_auth
+
+        mock_get_email.side_effect = fb_auth.UserNotFoundError("no existe")
+        mock_create.return_value = MagicMock(uid="uid_nuevo_admin_cmd")
+
+        call_command("crear_admin", correo="nuevo_admin@ejemplo.cl", nombre="Admin Demo")
+        admin = Usuario.objects.get(correo="nuevo_admin@ejemplo.cl")
+        self.assertEqual(admin.rol, Usuario.Rol.ADMIN)
+        self.assertEqual(admin.firebase_uid, "uid_nuevo_admin_cmd")
+
+        # Promover usuario existente con confirmación
+        normal = Usuario.objects.create(
+            firebase_uid="uid_normal_promover",
+            correo="normal@ejemplo.cl",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            rol=Usuario.Rol.CLIENTE,
+            nombre_mostrar="Normal",
+            datos_persona=DatosPersona(nombres="Normal", apellidos="Uno", fecha_nacimiento=date(1990, 1, 1)),
+        )
+        with patch("builtins.input", return_value="s"):
+            call_command("crear_admin", correo="normal@ejemplo.cl", nombre="Normal")
+        normal.refresh_from_db()
+        self.assertEqual(normal.rol, Usuario.Rol.ADMIN)

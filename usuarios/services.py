@@ -13,6 +13,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import connections, router, transaction, IntegrityError
 from django.utils import timezone
+from django.utils.text import slugify
 from firebase_admin import auth as fb_auth
 from firebase_admin import credentials as fb_credentials
 from firebase_admin import firestore as fb_firestore
@@ -34,7 +35,9 @@ from .models import (
     Reportante,
     Usuario,
     Moderacion,
-    ResolucionAdmin
+    ResolucionAdmin,
+    RevisionAdmin,
+    Taxonomia,
 )
 
 logger = logging.getLogger(__name__)
@@ -1142,3 +1145,214 @@ def resolver_reporte(
     )
     reporte.save()
     return reporte
+
+
+class TaxonomiaDuplicada(ErrorServicio):
+    """Ya existe una taxonomía con el mismo tipo y slug (-> 409)."""
+
+
+class OrganizacionInvalida(ErrorServicio):
+    """El usuario no es una organización o no tiene solicitud de verificación (-> 400)."""
+
+
+def desactivar_usuario_admin(usuario_id, admin: Usuario, motivo: str) -> Usuario:
+    """Desactiva una cuenta (is_active=False), la deshabilita en Firebase y revoca tokens."""
+    objetivo = suspender_cuenta(usuario_id, admin)
+    crear_notificacion_usuario(
+        firebase_uid=objetivo.firebase_uid,
+        titulo="Cuenta desactivada",
+        mensaje=f"Tu cuenta fue desactivada por administración. Motivo: {motivo.strip()}",
+        tipo="cuenta_desactivada",
+        metadata={"admin_id": str(admin.pk)},
+    )
+    return objetivo
+
+
+def reactivar_usuario_admin(usuario_id, admin: Usuario) -> Usuario:
+    """Reactiva una cuenta desactivada en MongoDB y la habilita en Firebase Auth."""
+    objetivo = Usuario.objects.filter(pk=ObjectId(str(usuario_id))).first()
+    if objetivo is None:
+        raise ElementoReportadoNoEncontrado("El usuario no existe.")
+
+    objetivo.is_active = True
+    objetivo.save(update_fields=["is_active"])
+
+    try:
+        fb_auth.update_user(objetivo.firebase_uid, disabled=False, app=_firebase_app())
+    except Exception:
+        logger.exception("Cuenta %s reactivada en BD, pero falló update_user(disabled=False) en Firebase.", objetivo.pk)
+
+    crear_notificacion_usuario(
+        firebase_uid=objetivo.firebase_uid,
+        titulo="Cuenta reactivada",
+        mensaje="Tu cuenta fue reactivada por administración. Ya puedes iniciar sesión nuevamente.",
+        tipo="cuenta_reactivada",
+        metadata={"admin_id": str(admin.pk)},
+    )
+    return objetivo
+
+
+def crear_taxonomia_admin(admin: Usuario, tipo: str, nombre: str, descripcion: str = "", activa: bool = True) -> Taxonomia:
+    """Crea una taxonomía validando unicidad (tipo + slug) y registrando auditoría."""
+    from .models import Auditoria
+
+    nombre_limpio = " ".join(str(nombre).split()).strip()
+    slug_generado = slugify(nombre_limpio)
+    if not slug_generado:
+        raise ErrorServicio("El nombre no genera un slug válido.")
+
+    if Taxonomia.objects.filter(tipo=tipo, slug=slug_generado).exists():
+        raise TaxonomiaDuplicada("Ya existe una taxonomía con ese nombre en este tipo.")
+
+    tax = Taxonomia(
+        tipo=tipo,
+        nombre=nombre_limpio,
+        slug=slug_generado,
+        descripcion=(descripcion or "").strip(),
+        activa=bool(activa),
+        auditoria=Auditoria(creado_por=admin.pk),
+    )
+    try:
+        tax.save()
+    except (IntegrityError, DuplicateKeyError) as exc:
+        raise TaxonomiaDuplicada("Ya existe una taxonomía con ese nombre en este tipo.") from exc
+    except DjangoValidationError as exc:
+        if hasattr(exc, "error_dict") and ("slug" in exc.error_dict or "__all__" in exc.error_dict):
+            raise TaxonomiaDuplicada("Ya existe una taxonomía con ese nombre en este tipo.") from exc
+        raise
+    return tax
+
+
+def actualizar_taxonomia_admin(taxonomia_id, datos: dict) -> Taxonomia:
+    """Actualiza nombre, descripción o estado activo de una taxonomía respetando (tipo + slug)."""
+    tax = Taxonomia.objects.filter(pk=ObjectId(str(taxonomia_id))).first()
+    if tax is None:
+        raise ElementoReportadoNoEncontrado("La taxonomía no existe.")
+
+    if "nombre" in datos:
+        nombre_limpio = " ".join(str(datos["nombre"]).split()).strip()
+        nuevo_slug = slugify(nombre_limpio)
+        if not nuevo_slug:
+            raise ErrorServicio("El nombre no genera un slug válido.")
+        if Taxonomia.objects.filter(tipo=tax.tipo, slug=nuevo_slug).exclude(pk=tax.pk).exists():
+            raise TaxonomiaDuplicada("Ya existe otra taxonomía con ese nombre en este tipo.")
+        tax.nombre = nombre_limpio
+        tax.slug = nuevo_slug
+
+    if "descripcion" in datos:
+        tax.descripcion = (datos["descripcion"] or "").strip()
+
+    if "activa" in datos:
+        tax.activa = bool(datos["activa"])
+
+    try:
+        tax.save()
+    except (IntegrityError, DuplicateKeyError) as exc:
+        raise TaxonomiaDuplicada("Ya existe otra taxonomía con ese nombre en este tipo.") from exc
+    return tax
+
+
+def _obtener_organizacion_o_error(usuario_id) -> Usuario:
+    org = Usuario.objects.filter(pk=ObjectId(str(usuario_id))).first()
+    if org is None:
+        raise ElementoReportadoNoEncontrado("Organización no encontrada.")
+    if org.tipo_cuenta not in (Usuario.TipoCuenta.EMPRESA, Usuario.TipoCuenta.INSTITUCION):
+        raise OrganizacionInvalida("La cuenta indicada no corresponde a una organización.")
+    return org
+
+
+_DOCS_OBLIGATORIOS_ORG = ("erut", "documento_representacion", "cedula_anverso", "cedula_reverso")
+
+
+def aprobar_organizacion(usuario_id, admin: Usuario, observacion: str = "") -> Usuario:
+    """Aprueba la verificación de una organización y la promueve a rol publicador."""
+    from .models import VerificacionPublicador
+
+    org = _obtener_organizacion_o_error(usuario_id)
+    if not org.verificacion_publicador or not org.verificacion_publicador.documentos:
+        raise OrganizacionInvalida("La organización no ha enviado documentos de verificación.")
+    if org.verificacion_publicador.estado == VerificacionPublicador.Estado.APROBADA:
+        raise OrganizacionInvalida("La organización ya se encuentra aprobada.")
+    if not org.datos_entidad or not org.datos_entidad.rut:
+        raise OrganizacionInvalida("La organización no tiene un RUT válido registrado.")
+
+    docs = org.verificacion_publicador.documentos
+    faltantes = [c for c in _DOCS_OBLIGATORIOS_ORG if not getattr(docs, c, None)]
+    if faltantes:
+        raise OrganizacionInvalida(f"Faltan documentos obligatorios para aprobar: {', '.join(faltantes)}.")
+
+    org.verificacion_publicador.estado = VerificacionPublicador.Estado.APROBADA
+    org.verificacion_publicador.revision_admin = RevisionAdmin(
+        admin_id=admin.pk,
+        fecha=timezone.now(),
+        observacion=(observacion or "").strip(),
+    )
+    org.rol = Usuario.Rol.PUBLICADOR
+    org.save()
+
+    crear_notificacion_usuario(
+        firebase_uid=org.firebase_uid,
+        titulo="Organización aprobada",
+        mensaje="Tu solicitud de verificación fue aprobada. Ya puedes publicar actividades.",
+        tipo="organizacion_aprobada",
+        metadata={"usuario_id": str(org.pk)},
+    )
+    return org
+
+
+def rechazar_organizacion(usuario_id, admin: Usuario, motivo: str) -> Usuario:
+    """Rechaza la verificación de una organización registrando el motivo obligatorio."""
+    from .models import VerificacionPublicador
+
+    org = _obtener_organizacion_o_error(usuario_id)
+    if not org.verificacion_publicador:
+        raise OrganizacionInvalida("La organización no ha enviado documentos de verificación.")
+    if org.verificacion_publicador.estado == VerificacionPublicador.Estado.APROBADA:
+        raise OrganizacionInvalida("La organización ya está aprobada; debes revocar su permiso primero.")
+
+    motivo_limpio = motivo.strip()
+    org.verificacion_publicador.estado = VerificacionPublicador.Estado.RECHAZADA
+    org.verificacion_publicador.revision_admin = RevisionAdmin(
+        admin_id=admin.pk,
+        fecha=timezone.now(),
+        observacion=motivo_limpio,
+    )
+    if org.rol == Usuario.Rol.PUBLICADOR:
+        org.rol = Usuario.Rol.CLIENTE
+    org.save()
+
+    crear_notificacion_usuario(
+        firebase_uid=org.firebase_uid,
+        titulo="Verificación rechazada",
+        mensaje=f"Tu solicitud de verificación fue rechazada. Motivo: {motivo_limpio}",
+        tipo="organizacion_rechazada",
+        metadata={"usuario_id": str(org.pk)},
+    )
+    return org
+
+
+def revocar_organizacion(usuario_id, admin: Usuario, motivo: str = "") -> Usuario:
+    """Revoca el permiso de publicador de una organización devolviendo su rol a cliente."""
+    from .models import VerificacionPublicador
+
+    org = _obtener_organizacion_o_error(usuario_id)
+    motivo_limpio = (motivo or "").strip()
+
+    org.rol = Usuario.Rol.CLIENTE
+    if org.verificacion_publicador:
+        org.verificacion_publicador.estado = VerificacionPublicador.Estado.RECHAZADA
+        org.verificacion_publicador.revision_admin = RevisionAdmin(
+            admin_id=admin.pk,
+            fecha=timezone.now(),
+            observacion=motivo_limpio or "Permiso de publicador revocado por administración.",
+        )
+    org.save()
+
+    crear_notificacion_usuario(
+        firebase_uid=org.firebase_uid,
+        titulo="Permiso de publicador revocado",
+        mensaje=motivo_limpio or "Tu autorización para publicar actividades fue revocada por administración.",
+        tipo="organizacion_revocada",
+        metadata={"usuario_id": str(org.pk)},
+    )
+    return org

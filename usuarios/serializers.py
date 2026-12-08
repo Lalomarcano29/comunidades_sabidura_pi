@@ -588,3 +588,86 @@ class BloquearActividadSerializer(serializers.Serializer):
         if len(limpio) < 5:
             raise serializers.ValidationError("El motivo debe tener al menos 5 caracteres.")
         return limpio
+
+
+class AdminUsuarioListSerializer(serializers.Serializer):
+    id = serializers.CharField(read_only=True, source="pk")
+    correo = serializers.EmailField(read_only=True)
+    nombre_mostrar = serializers.CharField(read_only=True)
+    tipo_cuenta = serializers.CharField(read_only=True)
+    rol = serializers.CharField(read_only=True)
+    is_active = serializers.BooleanField(read_only=True)
+    fecha_registro = serializers.DateTimeField(read_only=True)
+
+
+class DesactivarUsuarioSerializer(serializers.Serializer):
+    motivo = serializers.CharField(min_length=5, max_length=1000)
+
+    def validate_motivo(self, value):
+        limpio = value.strip()
+        if len(limpio) < 5:
+            raise serializers.ValidationError("El motivo debe tener al menos 5 caracteres.")
+        return limpio
+
+
+class AdminTaxonomiaSerializer(serializers.ModelSerializer):
+    id = serializers.CharField(read_only=True, source="pk")
+
+    class Meta:
+        model = Taxonomia
+        fields = ["id", "tipo", "nombre", "slug", "descripcion", "activa"]
+        read_only_fields = ["id", "slug"]
+
+
+class AdminTaxonomiaCreateSerializer(serializers.Serializer):
+    tipo = serializers.ChoiceField(choices=Taxonomia.Tipo.choices)
+    nombre = serializers.CharField(min_length=2, max_length=100)
+    descripcion = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
+    activa = serializers.BooleanField(required=False, default=True)
+
+
+class AdminTaxonomiaUpdateSerializer(serializers.Serializer):
+    nombre = serializers.CharField(min_length=2, max_length=100, required=False)
+    descripcion = serializers.CharField(required=False, allow_blank=True, max_length=500)
+    activa = serializers.BooleanField(required=False)
+
+
+class AdminOrganizacionListSerializer(serializers.Serializer):
+    id = serializers.CharField(read_only=True, source="pk")
+    correo = serializers.EmailField(read_only=True)
+    tipo_cuenta = serializers.CharField(read_only=True)
+    rol = serializers.CharField(read_only=True)
+    razon_social = serializers.SerializerMethodField()
+    rut = serializers.SerializerMethodField()
+    fecha_solicitud = serializers.SerializerMethodField()
+    estado = serializers.SerializerMethodField()
+
+    def get_razon_social(self, obj) -> str:
+        return obj.datos_entidad.razon_social if obj.datos_entidad else obj.nombre_mostrar
+
+    def get_rut(self, obj) -> str:
+        return obj.datos_entidad.rut if obj.datos_entidad else ""
+
+    def get_fecha_solicitud(self, obj):
+        return obj.verificacion_publicador.fecha_solicitud if obj.verificacion_publicador else None
+
+    def get_estado(self, obj) -> str | None:
+        return obj.verificacion_publicador.estado if obj.verificacion_publicador else None
+
+
+class AprobarOrganizacionSerializer(serializers.Serializer):
+    observacion = serializers.CharField(required=False, allow_blank=True, default="", max_length=1000)
+
+
+class RechazarOrganizacionSerializer(serializers.Serializer):
+    motivo = serializers.CharField(min_length=5, max_length=1000)
+
+    def validate_motivo(self, value):
+        limpio = value.strip()
+        if len(limpio) < 5:
+            raise serializers.ValidationError("El motivo debe tener al menos 5 caracteres.")
+        return limpio
+
+
+class RevocarOrganizacionSerializer(serializers.Serializer):
+    motivo = serializers.CharField(required=False, allow_blank=True, default="", max_length=1000)
