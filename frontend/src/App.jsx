@@ -1,3 +1,12 @@
+import {
+  Link,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
+import RutaProtegida from "./components/RutaProtegida.jsx";
 import { useEffect, useState } from "react";
 import "./App.css";
 import ilustracionComunitaria from "./assets/ilustracion-comunitaria.png";
@@ -11,6 +20,67 @@ import Actividades from "./Actividades.jsx";
 import CrearActividad from "./CrearActividad.jsx";
 
 function App() {
+  const [correo, setCorreo] = useState("");
+  const [tokenRegistroPendiente, setTokenRegistroPendiente] = useState(null);
+
+  const pantallas = (
+    <Pantallas
+      correo={correo}
+      setCorreo={setCorreo}
+      tokenRegistroPendiente={tokenRegistroPendiente}
+      setTokenRegistroPendiente={setTokenRegistroPendiente}
+    />
+  );
+  return (
+    <Routes>
+      <Route path="/" element={<Navigate to="/actividades" replace />} />
+      <Route path="/login" element={pantallas} />
+      <Route path="/registro" element={pantallas} />
+      <Route path="/recuperar-clave" element={pantallas} />
+
+      <Route element={<RutaProtegida />}>
+        <Route path="/actividades" element={pantallas} />
+        <Route path="/mis-inscripciones" element={pantallas} />
+        <Route path="/perfil" element={pantallas} />
+        <Route path="/actividades/nueva" element={pantallas} />
+        <Route path="/actividades/:id" element={pantallas} />
+      </Route>
+      <Route path="*" element={<PaginaNoEncontrada />} />
+    </Routes>
+  );
+}
+function PaginaNoEncontrada() {
+  const { estaAutenticado } = useAuth();
+
+  return (
+    <main className="login-page inicio-sesion">
+      <section className="login-container" aria-labelledby="titulo-404">
+        <h1 id="titulo-404">Página no encontrada</h1>
+        <p className="login-subtitle">
+          Revisa la dirección o vuelve a una pantalla de la aplicación.
+        </p>
+        <Link
+          className="btn-secondary"
+          to={estaAutenticado ? "/actividades" : "/login"}
+        >
+          {estaAutenticado ? "Volver al catálogo" : "Ir a iniciar sesión"}
+        </Link>
+      </section>
+    </main>
+  );
+}
+
+function Pantallas({
+  correo,
+  setCorreo,
+  tokenRegistroPendiente,
+  setTokenRegistroPendiente,
+}) {
+  const ubicacion = useLocation();
+  const navegar = useNavigate();
+  const modoRecuperar = ubicacion.pathname === "/recuperar-clave";
+  const esRegistro = ubicacion.pathname === "/registro";
+  const destinoPendiente = ubicacion.state?.desde;
   const {
     perfil,
     estaAutenticado,
@@ -20,37 +90,28 @@ function App() {
     cerrarSesion,
   } = useAuth();
 
-  const [correo, setCorreo] = useState("");
   const [contrasena, setContrasena] = useState("");
-  const [recordarme, setRecordarme] = useState(() => sessionStorage.getItem("cs_recordarme") !== "false",);
+  const [recordarme, setRecordarme] = useState(
+    () => sessionStorage.getItem("cs_recordarme") !== "false",
+  );
   const [mostrarContrasena, setMostrarContrasena] = useState(false);
   const [mensaje, setMensaje] = useState("");
   const [esError, setEsError] = useState(false);
   const mensajeLogin = mensaje || avisoSesion;
   const errorLogin = mensaje ? esError : Boolean(avisoSesion);
   const [cargando, setCargando] = useState(false);
-  const [mostrarRegistro, setMostrarRegistro] = useState(false);
-  const [tokenRegistroPendiente, setTokenRegistroPendiente] = useState(null);
-  const [modoRecuperar, setModoRecuperar] = useState(false);
-  const [vistaActiva, setVistaActiva] = useState(() => {
-    const vistaGuardada = sessionStorage.getItem("cs_vista_activa");
-
-    const vistasPermitidas = ["actividades", "perfil", "crear-actividad"];
-
-    return vistasPermitidas.includes(vistaGuardada)
-      ? vistaGuardada
-      : "actividades";
-  });
-
-  useEffect(() => {
-    sessionStorage.setItem("cs_vista_activa", vistaActiva);
-  }, [vistaActiva]);
-  const [abrirInscritasAlEntrar, setAbrirInscritasAlEntrar] = useState(false);
   const [avisoActividad, setAvisoActividad] = useState("");
 
   useEffect(() => {
-  sessionStorage.setItem("cs_recordarme", String(recordarme));
-}, [recordarme]);
+    sessionStorage.setItem("cs_recordarme", String(recordarme));
+  }, [recordarme]);
+
+  function irAPantallaPublica(ruta) {
+    setMensaje("");
+    setEsError(false);
+    setContrasena("");
+    navegar(ruta, { state: { desde: destinoPendiente } });
+  }
 
   const handleSubmitLogin = async (e) => {
     e.preventDefault();
@@ -74,8 +135,6 @@ function App() {
       setContrasena("");
       setMensaje("");
       setAvisoActividad("");
-      setAbrirInscritasAlEntrar(false);
-      setVistaActiva("actividades");
     } catch (error) {
       setEsError(true);
       if (error.status === 403 && error.datos?.codigo === "perfil_incompleto") {
@@ -124,56 +183,45 @@ function App() {
       setCargando(false);
     }
   };
+  if (
+    estaAutenticado &&
+    (ubicacion.pathname === "/login" || esRegistro || modoRecuperar)
+  ) {
+    return <Navigate to={destinoPendiente || "/actividades"} replace />;
+  }
 
   if (estaAutenticado && perfil) {
-    if (vistaActiva === "perfil") {
+    const irA = (ruta) => {
+      setAvisoActividad("");
+      navegar(ruta);
+    };
+
+    if (ubicacion.pathname === "/perfil") {
       return (
         <Perfil
           perfil={perfil}
           onPerfilActualizado={actualizarPerfilLocal}
           onCerrarSesion={cerrarSesion}
-          onIrAExplorar={() => {
-            setAvisoActividad("");
-            setAbrirInscritasAlEntrar(false);
-            setVistaActiva("actividades");
-          }}
-          onIrAInscritas={() => {
-            setAvisoActividad("");
-            setAbrirInscritasAlEntrar(true);
-            setVistaActiva("actividades");
-          }}
-          onIrACrear={() => {
-            setAvisoActividad("");
-            setVistaActiva("crear-actividad");
-          }}
+          onIrAExplorar={() => irA("/actividades")}
+          onIrAInscritas={() => irA("/mis-inscripciones")}
+          onIrACrear={() => irA("/actividades/nueva")}
         />
       );
     }
 
-    if (vistaActiva === "crear-actividad") {
+    if (ubicacion.pathname === "/actividades/nueva") {
       return (
         <CrearActividad
           perfil={perfil}
-          onVolver={() => {
-            setAbrirInscritasAlEntrar(false);
-            setVistaActiva("actividades");
-          }}
-          onIrAInscritas={() => {
-            setAvisoActividad("");
-            setAbrirInscritasAlEntrar(true);
-            setVistaActiva("actividades");
-          }}
-          onIrAPerfil={() => {
-            setAvisoActividad("");
-            setVistaActiva("perfil");
-          }}
+          onVolver={() => irA("/actividades")}
+          onIrAInscritas={() => irA("/mis-inscripciones")}
+          onIrAPerfil={() => irA("/perfil")}
           onActividadCreada={(actividadCreada) => {
-            setAbrirInscritasAlEntrar(false);
             setAvisoActividad(
               actividadCreada?.mensaje ||
                 `La actividad «${actividadCreada?.titulo || "nueva"}» fue publicada correctamente.`,
             );
-            setVistaActiva("actividades");
+            navegar("/actividades");
           }}
         />
       );
@@ -181,31 +229,25 @@ function App() {
 
     return (
       <Actividades
-        key={perfil.id || perfil.correo}
+        key={`${perfil.id || perfil.correo}:${ubicacion.pathname}`}
         perfil={perfil}
         avisoExterno={avisoActividad}
-        abrirInscritasInicial={abrirInscritasAlEntrar}
+        abrirInscritasInicial={ubicacion.pathname === "/mis-inscripciones"}
         onCerrarSesion={cerrarSesion}
-        onIrAPerfil={() => {
-          setAvisoActividad("");
-          setVistaActiva("perfil");
-        }}
-        onIrACrear={() => {
-          setAvisoActividad("");
-          setVistaActiva("crear-actividad");
-        }}
+        onIrAPerfil={() => irA("/perfil")}
+        onIrACrear={() => irA("/actividades/nueva")}
       />
     );
   }
 
-  if (mostrarRegistro) {
+  if (esRegistro) {
     return (
       <Registro
         tokenInicial={tokenRegistroPendiente}
         correoInicial={correo.trim()}
         onVolver={() => {
-          setMostrarRegistro(false);
           setTokenRegistroPendiente(null);
+          irAPantallaPublica("/login");
         }}
       />
     );
@@ -310,11 +352,7 @@ function App() {
 
                 <button
                   type="button"
-                  onClick={() => {
-                    setMensaje("");
-                    setEsError(false);
-                    setModoRecuperar(true);
-                  }}
+                  onClick={() => irAPantallaPublica("/recuperar-clave")}
                   style={{
                     width: "auto",
                     minHeight: "auto",
@@ -348,7 +386,7 @@ function App() {
                 <button
                   type="button"
                   className="btn-secondary"
-                  onClick={() => setMostrarRegistro(true)}
+                  onClick={() => irAPantallaPublica("/registro")}
                 >
                   Completar mi registro
                 </button>
@@ -358,9 +396,8 @@ function App() {
                 type="button"
                 className="btn-secondary"
                 onClick={() => {
-                  setMensaje("");
-                  setEsError(false);
-                  setMostrarRegistro(true);
+                  setTokenRegistroPendiente(null);
+                  irAPantallaPublica("/registro");
                 }}
               >
                 Crear una cuenta
@@ -406,11 +443,7 @@ function App() {
                 type="button"
                 className="btn-secondary"
                 disabled={cargando}
-                onClick={() => {
-                  setMensaje("");
-                  setEsError(false);
-                  setModoRecuperar(false);
-                }}
+                onClick={() => irAPantallaPublica("/login")}
               >
                 Volver a iniciar sesión
               </button>

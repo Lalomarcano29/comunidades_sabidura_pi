@@ -36,6 +36,28 @@ async function resolverBearer(credencial) {
   }
   throw new Error("Sesión no válida o expirada.");
 }
+export async function ejecutarSolicitudAutenticada(
+  operacion,
+  { obtenerTokenValido, renovarToken },
+) {
+  const token = await obtenerTokenValido();
+
+  if (!token) {
+    throw new Error("Vuelve a iniciar sesión para continuar.");
+  }
+
+  try {
+    return await operacion(token);
+  } catch (error) {
+    if (error?.status !== 401) throw error;
+
+    const tokenRenovado = await renovarToken();
+    if (!tokenRenovado) throw error;
+
+    return operacion(tokenRenovado);
+  }
+}
+
 export async function listarMisInscripciones(credencial) {
   const token = await resolverBearer(credencial);
 

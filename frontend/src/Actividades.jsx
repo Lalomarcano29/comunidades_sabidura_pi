@@ -1,9 +1,11 @@
 import { obtenerImagenActividad } from "./utils/imagenesActividades.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   actualizarActividad,
   buscarActividadesCercanas,
   cancelarInscripcionActividad,
+  ejecutarSolicitudAutenticada,
   inscribirActividad,
   listarActividades,
   listarMisInscripciones,
@@ -59,18 +61,27 @@ export default function Actividades({
   abrirInscritasInicial = false,
   avisoExterno = "",
 }) {
+  const navegar = useNavigate();
+  const { id: idFicha } = useParams();
+  const ubicacion = useLocation();
+  const rutaRegresoFicha =
+    ubicacion.state?.desde === "/mis-inscripciones"
+      ? "/mis-inscripciones"
+      : "/actividades";
   const { obtenerTokenValido, renovarToken } = useAuth();
 
   const [actividades, setActividades] = useState([]);
   const [categorias, setCategorias] = useState([]);
   const [cargando, setCargando] = useState(true);
   const [mensajeError, setMensajeError] = useState("");
+  const ultimaConsultaCatalogo = useRef({
+    usarCercania: false,
+    comunaParam: "",
+  });
   const [mensajeAccion, setMensajeAccion] = useState("");
   const [errorAccion, setErrorAccion] = useState(false);
   const [resultadoInscripcion, setResultadoInscripcion] = useState(null);
-  const [soloMisInscripciones, setSoloMisInscripciones] = useState(
-    Boolean(abrirInscritasInicial),
-  );
+  const soloMisInscripciones = abrirInscritasInicial;
   const [actividadEnProcesoId, setActividadEnProcesoId] = useState(null);
   const [actividadDetalleId, setActividadDetalleId] = useState(null);
   const [actividadACancelarInscripcion, setActividadACancelarInscripcion] =
@@ -91,12 +102,13 @@ export default function Actividades({
   const [horaConsultaInscripciones, setHoraConsultaInscripciones] = useState(0);
   const consultaInscripcionesRef = useRef(0);
   const [detalleInscripcion, setDetalleInscripcion] = useState(null);
-  const [cargandoDetalleId, setCargandoDetalleId] = useState(null);
+  const [errorFicha, setErrorFicha] = useState("");
 
   const inscritasIds = useMemo(
-    () => inscripciones
-      .filter((inscripcion) => inscripcion.estado === "confirmada")
-      .map((inscripcion) => String(inscripcion.actividad_id)),
+    () =>
+      inscripciones
+        .filter((inscripcion) => inscripcion.estado === "confirmada")
+        .map((inscripcion) => String(inscripcion.actividad_id)),
     [inscripciones],
   );
 
@@ -114,7 +126,6 @@ export default function Actividades({
   const [longitud, setLongitud] = useState("-70.5978");
   const [radioKm, setRadioKm] = useState("10");
   const [estadoUbicacion, setEstadoUbicacion] = useState("");
-
 
   const cerrarDialogoCancelacion = useCallback(() => {
     const dialog = dialogCancelarRef.current;
@@ -165,26 +176,46 @@ export default function Actividades({
   }, [resultadoInscripcion]);
 
   const ejecutarConAuth = useCallback(
-    async (operacion) => {
-      let token = await obtenerTokenValido();
-      if (!token) {
-        throw new Error("Vuelve a iniciar sesión para continuar.");
-      }
-
-      try {
-        return await operacion(token);
-      } catch (error) {
-        if (error?.status === 401) {
-          const renovado = await renovarToken();
-          if (renovado) {
-            return await operacion(renovado);
-          }
-        }
-        throw error;
-      }
-    },
+    (operacion) =>
+      ejecutarSolicitudAutenticada(operacion, {
+        obtenerTokenValido,
+        renovarToken,
+      }),
     [obtenerTokenValido, renovarToken],
   );
+
+  useEffect(() => {
+    if (!idFicha) return;
+
+    let vigente = true;
+
+    async function cargarFicha() {
+      try {
+        const detalle = await ejecutarConAuth((token) =>
+          obtenerDetalleActividad(token, idFicha),
+        );
+        if (!vigente) return;
+
+        setDetalleInscripcion(detalle);
+        setActividadDetalleId(idFicha);
+        setErrorFicha("");
+      } catch (error) {
+        if (!vigente) return;
+
+        setErrorFicha(
+          error.status === 404
+            ? "Actividad no encontrada."
+            : "No se pudo cargar la ficha de la actividad.",
+        );
+      }
+    }
+
+    void cargarFicha();
+
+    return () => {
+      vigente = false;
+    };
+  }, [ejecutarConAuth, idFicha]);
 
   const cargarMisInscripciones = useCallback(async () => {
     const consulta = ++consultaInscripcionesRef.current;
@@ -194,13 +225,16 @@ export default function Actividades({
     try {
       const lista = await ejecutarConAuth(listarMisInscripciones);
       if (consulta !== consultaInscripcionesRef.current) return;
-      if (!Array.isArray(lista)) throw new Error("Respuesta de inscripciones inválida.");
+      if (!Array.isArray(lista))
+        throw new Error("Respuesta de inscripciones inválida.");
 
       setInscripciones(lista);
       setHoraConsultaInscripciones(Date.now());
     } catch {
       if (consulta !== consultaInscripcionesRef.current) return;
-      setErrorInscripciones("No se pudieron cargar tus inscripciones. Inténtalo nuevamente.");
+      setErrorInscripciones(
+        "No se pudieron cargar tus inscripciones. Inténtalo nuevamente.",
+      );
     } finally {
       if (consulta === consultaInscripcionesRef.current) {
         setCargandoInscripciones(false);
@@ -219,25 +253,9 @@ export default function Actividades({
     };
   }, [cargarMisInscripciones]);
 
-  async function abrirFichaInscripcion(id) {
-    setCargandoDetalleId(id);
-    setMensajeAccion("");
-    setErrorAccion(false);
-
-    try {
-      const detalle = await ejecutarConAuth((token) => obtenerDetalleActividad(token, id));
-      setDetalleInscripcion(detalle);
-      setActividadDetalleId(id);
-    } catch (error) {
-      setErrorAccion(true);
-      setMensajeAccion(error.message || "No se pudo abrir la ficha de actividad.");
-    } finally {
-      setCargandoDetalleId(null);
-    }
-  }
-
   const cargarDatosIniciales = useCallback(
     async ({ usarCercania = false, comunaParam = "", signal } = {}) => {
+      ultimaConsultaCatalogo.current = { usarCercania, comunaParam };
       setCargando(true);
       setMensajeError("");
 
@@ -261,13 +279,13 @@ export default function Actividades({
         if (signal?.aborted) return;
 
         setCategorias(Array.isArray(listaCategorias) ? listaCategorias : []);
-        setActividades(
-          Array.isArray(listaActividades) ? listaActividades : [],
-        );
+        setActividades(Array.isArray(listaActividades) ? listaActividades : []);
       } catch (error) {
         if (signal?.aborted) return;
         setMensajeError(
-          error.message || "No se pudieron cargar las actividades.",
+          error instanceof TypeError
+            ? "No pudimos conectarnos. Puedes volver a intentarlo."
+            : error.message || "No se pudieron cargar las actividades.",
         );
       } finally {
         if (!signal?.aborted) {
@@ -296,7 +314,10 @@ export default function Actividades({
 
       const total = Number(act.cupos?.total ?? 0);
       const disponible = Number(act.cupos?.disponible ?? 0);
-      const siguienteDisponible = Math.max(0, Math.min(total, disponible + delta));
+      const siguienteDisponible = Math.max(
+        0,
+        Math.min(total, disponible + delta),
+      );
 
       return {
         ...act,
@@ -462,9 +483,7 @@ export default function Actividades({
       }
 
       setErrorAccion(true);
-      setMensajeAccion(
-        detalleBackend || "No se pudo cancelar la inscripción.",
-      );
+      setMensajeAccion(detalleBackend || "No se pudo cancelar la inscripción.");
     } finally {
       setActividadEnProcesoId(null);
     }
@@ -496,9 +515,7 @@ export default function Actividades({
       );
     } catch (error) {
       setErrorAccion(true);
-      setMensajeAccion(
-        error?.message || "No se pudo cancelar la actividad.",
-      );
+      setMensajeAccion(error?.message || "No se pudo cancelar la actividad.");
     } finally {
       setActividadEnProcesoId(null);
     }
@@ -543,7 +560,6 @@ export default function Actividades({
     setBusqueda("");
     setCategoriaSeleccionada("todas");
     setComunaFiltro("");
-    setSoloMisInscripciones(false);
     setModoCercania(false);
     setEstadoUbicacion("");
     setMensajeAccion("");
@@ -604,30 +620,35 @@ export default function Actividades({
     }
 
     return ordenadas;
-  }, [
-    actividades,
-    busqueda,
-    categoriaSeleccionada,
-    orden,
-  ]);
+  }, [actividades, busqueda, categoriaSeleccionada, orden]);
 
   const actividadDetalle = useMemo(
     () =>
-      actividades.find((act) => String(act.id) === String(actividadDetalleId)) ||
-      (String(detalleInscripcion?.id) === actividadDetalleId ? detalleInscripcion : null),
+      actividades.find(
+        (act) => String(act.id) === String(actividadDetalleId),
+      ) ||
+      (String(detalleInscripcion?.id) === actividadDetalleId
+        ? detalleInscripcion
+        : null),
     [actividades, actividadDetalleId, detalleInscripcion],
   );
 
-  const proximasInscripciones = inscripciones.filter((inscripcion) =>
-    inscripcion.estado === "confirmada" &&
-    Date.parse(inscripcion.actividad_resumen?.fecha_inicio) > horaConsultaInscripciones,
+  const proximasInscripciones = inscripciones.filter(
+    (inscripcion) =>
+      inscripcion.estado === "confirmada" &&
+      Date.parse(inscripcion.actividad_resumen?.fecha_inicio) >
+        horaConsultaInscripciones,
   );
-  const idsProximas = new Set(proximasInscripciones.map((inscripcion) => inscripcion.id));
+  const idsProximas = new Set(
+    proximasInscripciones.map((inscripcion) => inscripcion.id),
+  );
   const gruposInscripciones = [
     { titulo: "Próximas", filas: proximasInscripciones, permiteCancelar: true },
     {
       titulo: "Historial",
-      filas: inscripciones.filter((inscripcion) => !idsProximas.has(inscripcion.id)),
+      filas: inscripciones.filter(
+        (inscripcion) => !idsProximas.has(inscripcion.id),
+      ),
       permiteCancelar: false,
     },
   ].filter(({ filas }) => filas.length > 0);
@@ -643,8 +664,8 @@ export default function Actividades({
               : ""
           }`}
           onClick={() => {
-            setSoloMisInscripciones(false);
             setActividadDetalleId(null);
+            if (soloMisInscripciones || idFicha) navegar("/actividades");
           }}
         >
           <IconoSilueta nombre="explorar" />
@@ -657,8 +678,8 @@ export default function Actividades({
             soloMisInscripciones ? "app-bottom-nav__btn--activa" : ""
           }`}
           onClick={() => {
-            setSoloMisInscripciones(true);
             setActividadDetalleId(null);
+            if (!soloMisInscripciones) navegar("/mis-inscripciones");
           }}
         >
           <IconoSilueta nombre="inscritas" />
@@ -806,8 +827,8 @@ export default function Actividades({
                   className="btn-primary"
                   onClick={() => {
                     setActividadDetalleId(null);
-                    setSoloMisInscripciones(true);
                     cerrarDialogoResultado();
+                    if (!soloMisInscripciones) navegar("/mis-inscripciones");
                   }}
                 >
                   Ver mis inscripciones
@@ -885,8 +906,8 @@ export default function Actividades({
         return (
           <div className="perfil-bloque-stack" style={{ marginTop: "12px" }}>
             <p className="perfil-alerta-estado" role="status">
-              ¿Confirmas cancelar la actividad «{act.titulo}»? Se cancelarán
-              las inscripciones activas y se notificará a los participantes.
+              ¿Confirmas cancelar la actividad «{act.titulo}»? Se cancelarán las
+              inscripciones activas y se notificará a los participantes.
             </p>
             <div className="form-acciones">
               <button
@@ -932,9 +953,15 @@ export default function Actividades({
     if (cargandoInscripciones || errorInscripciones) {
       return (
         <div className="form-acciones" style={{ marginTop: "12px" }}>
-          <span role="status">{errorInscripciones || "Consultando tu inscripción…"}</span>
+          <span role="status">
+            {errorInscripciones || "Consultando tu inscripción…"}
+          </span>
           {errorInscripciones && (
-            <button type="button" className="btn-secondary" onClick={cargarMisInscripciones}>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={cargarMisInscripciones}
+            >
               Reintentar
             </button>
           )}
@@ -986,6 +1013,22 @@ export default function Actividades({
       </div>
     );
   }
+  if (idFicha && !actividadDetalle) {
+    return (
+      <main className="perfil-tarjeta">
+        <p role={errorFicha ? "alert" : "status"}>
+          {errorFicha || "Cargando la ficha…"}
+        </p>
+        <button
+          type="button"
+          className="btn-secondary"
+          onClick={() => navegar("/actividades")}
+        >
+          Volver al catálogo
+        </button>
+      </main>
+    );
+  }
 
   if (actividadDetalle) {
     const disponibles = Number(actividadDetalle?.cupos?.disponible ?? 0);
@@ -1019,6 +1062,7 @@ export default function Actividades({
                     setActividadDetalleId(null);
                     setConfirmandoCancelarActividadId(null);
                     setResultadoInscripcion(null);
+                    if (idFicha) navegar(rutaRegresoFicha);
                   }}
                 >
                   Volver
@@ -1044,7 +1088,7 @@ export default function Actividades({
               alt={actividadDetalle?.titulo || "Actividad comunitaria"}
               className="tarjeta-actividad-portada"
             />
-  
+
             <div className="tarjeta-actividad-meta">
               {actividadDetalle?.clasificacion?.categoria?.nombre && (
                 <span className="badge-rol">
@@ -1189,12 +1233,20 @@ export default function Actividades({
         {soloMisInscripciones ? (
           cargandoInscripciones ? (
             <section className="perfil-tarjeta" aria-busy="true">
-              <p className="tarjeta-subtitulo" role="status">Cargando tus inscripciones…</p>
+              <p className="tarjeta-subtitulo" role="status">
+                Cargando tus inscripciones…
+              </p>
             </section>
           ) : errorInscripciones ? (
             <section className="perfil-tarjeta">
-              <p className="perfil-alerta-error" role="alert">{errorInscripciones}</p>
-              <button type="button" className="btn-secondary" onClick={cargarMisInscripciones}>
+              <p className="perfil-alerta-error" role="alert">
+                {errorInscripciones}
+              </p>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={cargarMisInscripciones}
+              >
                 Reintentar
               </button>
             </section>
@@ -1204,7 +1256,11 @@ export default function Actividades({
               <p className="tarjeta-subtitulo">
                 Explora el catálogo e inscríbete en alguna actividad disponible.
               </p>
-              <button type="button" className="btn-secondary" onClick={() => setSoloMisInscripciones(false)}>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => navegar("/actividades")}
+              >
                 Ver catálogo
               </button>
             </section>
@@ -1217,29 +1273,49 @@ export default function Actividades({
                     {filas.map((inscripcion) => {
                       const id = String(inscripcion.actividad_id);
                       const resumen = inscripcion.actividad_resumen;
-                      const tituloActividad = resumen?.titulo || "Actividad comunitaria";
-                      const detalleCargando = cargandoDetalleId === id;
+                      const tituloActividad =
+                        resumen?.titulo || "Actividad comunitaria";
 
                       return (
-                        <article key={inscripcion.id} className="perfil-tarjeta inscripcion-resumen-card">
+                        <article
+                          key={inscripcion.id}
+                          className="perfil-tarjeta inscripcion-resumen-card"
+                        >
                           <div className="inscripcion-resumen-top">
                             <div>
                               <span className="badge-rol">
-                                {inscripcion.estado === "confirmada" ? "Inscripción confirmada" : "Inscripción cancelada"}
+                                {inscripcion.estado === "confirmada"
+                                  ? "Inscripción confirmada"
+                                  : "Inscripción cancelada"}
                               </span>
-                              <h3 className="tarjeta-titulo" style={{ marginTop: "4px" }}>{tituloActividad}</h3>
+                              <h3
+                                className="tarjeta-titulo"
+                                style={{ marginTop: "4px" }}
+                              >
+                                {tituloActividad}
+                              </h3>
                             </div>
                             <button
                               type="button"
                               className="perfil-btn-mini"
-                              disabled={cargandoDetalleId !== null}
-                              onClick={() => abrirFichaInscripcion(id)}
+                              onClick={() =>
+                                navegar(
+                                  `/actividades/${encodeURIComponent(id)}`,
+                                  {
+                                    state: { desde: "/mis-inscripciones" },
+                                  },
+                                )
+                              }
                             >
-                              {detalleCargando ? "Abriendo…" : "Ver ficha"}
+                              Ver ficha
                             </button>
                           </div>
-                          <p className="tarjeta-subtitulo" style={{ margin: 0 }}>
-                            {formatearFechaHora(resumen?.fecha_inicio)} · {resumen?.comuna || "Modalidad online"}
+                          <p
+                            className="tarjeta-subtitulo"
+                            style={{ margin: 0 }}
+                          >
+                            {formatearFechaHora(resumen?.fecha_inicio)} ·{" "}
+                            {resumen?.comuna || "Modalidad online"}
                           </p>
                           {permiteCancelar && (
                             <button
@@ -1250,7 +1326,10 @@ export default function Actividades({
                                 disparadorCancelarRef.current = e.currentTarget;
                                 setMensajeAccion("");
                                 setErrorAccion(false);
-                                setActividadACancelarInscripcion({ id, titulo: tituloActividad });
+                                setActividadACancelarInscripcion({
+                                  id,
+                                  titulo: tituloActividad,
+                                });
                               }}
                             >
                               Cancelar inscripción
@@ -1316,7 +1395,9 @@ export default function Actividades({
                           className={
                             activa ? "habilidad-pill" : "perfil-btn-mini"
                           }
-                          onClick={() => setCategoriaSeleccionada(String(cat.id))}
+                          onClick={() =>
+                            setCategoriaSeleccionada(String(cat.id))
+                          }
                         >
                           {cat.nombre}
                         </button>
@@ -1435,18 +1516,21 @@ export default function Actividades({
             </section>
 
             {mensajeError && (
-              <p role="alert" className="perfil-alerta-error">
-                {mensajeError}
-              </p>
-            )}
-
-            {!cargando && !mensajeError && (
-              <p className="tarjeta-subtitulo" role="status">
-                {actividadesFiltradas.length}{" "}
-                {actividadesFiltradas.length === 1
-                  ? "actividad encontrada"
-                  : "actividades encontradas"}
-              </p>
+              <div className="perfil-bloque-stack">
+                <p role="alert" className="perfil-alerta-error">
+                  {mensajeError}
+                </p>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={cargando}
+                  onClick={() =>
+                    cargarDatosIniciales(ultimaConsultaCatalogo.current)
+                  }
+                >
+                  Reintentar
+                </button>
+              </div>
             )}
 
             {cargando ? (
@@ -1455,7 +1539,9 @@ export default function Actividades({
               </section>
             ) : actividadesFiltradas.length === 0 ? (
               <section className="perfil-tarjeta">
-                <h2 className="tarjeta-titulo">No se encontraron actividades</h2>
+                <h2 className="tarjeta-titulo">
+                  No se encontraron actividades
+                </h2>
                 <p className="tarjeta-subtitulo">
                   Prueba con otro término de búsqueda, categoría o comuna.
                 </p>
@@ -1477,7 +1563,9 @@ export default function Actividades({
                       setMensajeAccion("");
                       setErrorAccion(false);
                       setResultadoInscripcion(null);
-                      setActividadDetalleId(String(item.id));
+                      navegar(
+                        `/actividades/${encodeURIComponent(String(item.id))}`,
+                      );
                     }}
                   >
                     {renderControlesInscripcion(act)}
