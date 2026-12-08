@@ -9,6 +9,7 @@ from .models import (
     TaxonomiaRef,
     Usuario,
     Actividad,
+    ObjetivoReporte,
 )
 
 class ImagenSerializer(serializers.Serializer):
@@ -458,3 +459,77 @@ class MiInscripcionSerializer(serializers.Serializer):
 
     def get_actividad_id(self, obj) -> str:
         return str(obj.actividad_id)
+
+
+MAX_MOTIVOS_REPORTE = 5
+MAX_DETALLE_REPORTE = 1000
+
+
+class CrearReporteSerializer(serializers.Serializer):
+    """
+    Cuerpo de POST /api/reportes/. El reportante NO es parte del cuerpo:
+    se toma siempre del token (cualquier campo extra se ignora).
+    """
+    tipo = serializers.ChoiceField(choices=ObjetivoReporte.Tipo.choices)
+    elemento_id = serializers.CharField(max_length=128)
+    actividad_id = serializers.CharField(
+        required=False, allow_null=True, allow_blank=True,
+        help_text="Obligatorio solo si tipo = mensaje_chat.",
+    )
+    motivos = serializers.ListField(
+        child=serializers.CharField(),
+        allow_empty=False,
+        min_length=1,
+        max_length=MAX_MOTIVOS_REPORTE,
+        help_text="IDs de taxonomías activas de tipo motivo_reporte.",
+    )
+    detalle = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=MAX_DETALLE_REPORTE,
+    )
+
+    def validate_elemento_id(self, value):
+        # El ID de un mensaje es un id de documento de Firestore: no puede contener "/".
+        if "/" in value:
+            raise serializers.ValidationError("elemento_id inválido.")
+        return value
+
+    def validate_motivos(self, valores):
+        ids = []
+        for valor in valores:
+            if not ObjectId.is_valid(valor):
+                raise serializers.ValidationError("Uno o más motivos son inválidos.")
+            oid = ObjectId(valor)
+            if oid not in ids:  # sin duplicados, conservando el orden
+                ids.append(oid)
+
+        nombres = {
+            tax.pk: tax.nombre
+            for tax in Taxonomia.objects.filter(
+                pk__in=ids,
+                tipo=Taxonomia.Tipo.MOTIVO_REPORTE,
+                activa=True,
+            )
+        }
+        if any(oid not in nombres for oid in ids):
+            raise serializers.ValidationError("Uno o más motivos no existen o no están activos.")
+        # El nombre se fuerza desde la BD, nunca desde el cliente.
+        return [TaxonomiaRef(taxonomia_id=oid, nombre=nombres[oid]) for oid in ids]
+
+    def validate(self, attrs):
+        tipo = attrs["tipo"]
+
+        if tipo == ObjetivoReporte.Tipo.MENSAJE_CHAT:
+            actividad_id = (attrs.get("actividad_id") or "").strip()
+            if not actividad_id:
+                raise serializers.ValidationError(
+                    {"actividad_id": "Obligatorio al reportar un mensaje de chat."}
+                )
+            if not ObjectId.is_valid(actividad_id):
+                raise serializers.ValidationError({"actividad_id": "actividad_id inválido."})
+            attrs["actividad_id"] = ObjectId(actividad_id)
+        else:
+            if not ObjectId.is_valid(attrs["elemento_id"]):
+                raise serializers.ValidationError({"elemento_id": "elemento_id inválido."})
+            attrs["actividad_id"] = None
+
+        return attrs

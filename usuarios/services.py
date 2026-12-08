@@ -10,6 +10,7 @@ import cloudinary.utils
 import firebase_admin
 import requests
 from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import connections, router, transaction, IntegrityError
 from django.utils import timezone
 from firebase_admin import auth as fb_auth
@@ -27,7 +28,10 @@ from .models import (
     DocumentoPrivado,
     Imagen,
     Inscripcion,
+    ObjetivoReporte,
     ParticipanteResumen,
+    Reporte,
+    Reportante,
     Usuario,
 )
 
@@ -95,6 +99,22 @@ class DemasiadosIntentos(ErrorServicio):
 
 class ServicioAutenticacionNoDisponible(ErrorServicio):
     """No se pudo contactar o configurar Firebase Auth."""
+
+
+class ElementoReportadoNoEncontrado(ErrorServicio):
+    """La actividad, usuario o mensaje de chat que se quiere reportar no existe (-> 404)."""
+
+
+class AutoReporte(ErrorServicio):
+    """El usuario intentó reportar su propio contenido o su propia cuenta (-> 400)."""
+
+
+class ReporteDuplicado(ErrorServicio):
+    """Ya existe un reporte con la misma huella reportante:tipo:elemento (-> 409)."""
+
+
+class ChatNoDisponible(ErrorServicio):
+    """Firestore no respondió al leer un mensaje del chat (-> 502)."""
 
 
 # FIREBASE ADMIN & CLOUD FIRESTORE
@@ -866,3 +886,94 @@ def renovar_sesion_firebase(refresh_token: str) -> dict:
         raise TokenFirebaseInvalido("El refresh token es inválido o ha sido revocado.")
 
     raise ServicioAutenticacionNoDisponible("Error inesperado al renovar la sesión.")
+
+
+def obtener_mensaje_chat(actividad_id, mensaje_id) -> dict | None:
+    """Lee un mensaje de Firestore (actividades/{id}/mensajes/{id}). None si no existe."""
+    try:
+        doc = coleccion_actividad_chat(actividad_id).document(str(mensaje_id)).get()
+    except Exception as exc:
+        logger.exception("No se pudo leer el mensaje %s de la actividad %s", mensaje_id, actividad_id)
+        raise ChatNoDisponible("No fue posible consultar el chat. Intenta nuevamente más tarde.") from exc
+    return doc.to_dict() if doc.exists else None
+
+
+def crear_reporte(
+    reportante: Usuario,
+    tipo: str,
+    elemento_id: str,
+    motivos: list,
+    detalle: str = "",
+    actividad_id=None,
+) -> Reporte:
+    """
+    Crea un reporte en estado 'pendiente'.
+
+    - `reportante` es siempre el usuario autenticado (nunca viene del cuerpo).
+    - `motivos`: lista de TaxonomiaRef ya validados contra la taxonomía 'motivo_reporte'.
+    - `elemento_id` ya viene validado como ObjectId para actividad/usuario;
+      `actividad_id` (ObjectId) es obligatorio para mensaje_chat.
+    - Para mensaje_chat copia el texto desde Firestore en `snapshot_contenido`.
+    """
+    Tipo = ObjetivoReporte.Tipo
+    elemento_id = str(elemento_id)
+    actividad_oid = None
+    snapshot = ""
+
+    if tipo == Tipo.ACTIVIDAD:
+        actividad = Actividad.objects.filter(pk=ObjectId(elemento_id)).first()
+        if actividad is None:
+            raise ElementoReportadoNoEncontrado("La actividad que intentas reportar no existe.")
+        if actividad.creador.usuario_id == reportante.pk:
+            raise AutoReporte("No puedes reportar tu propia actividad.")
+
+    elif tipo == Tipo.USUARIO:
+        objetivo = Usuario.objects.filter(pk=ObjectId(elemento_id)).only("pk").first()
+        if objetivo is None:
+            raise ElementoReportadoNoEncontrado("El usuario que intentas reportar no existe.")
+        if objetivo.pk == reportante.pk:
+            raise AutoReporte("No puedes reportarte a ti mismo.")
+
+    elif tipo == Tipo.MENSAJE_CHAT:
+        actividad_oid = ObjectId(str(actividad_id))
+        if not Actividad.objects.filter(pk=actividad_oid).exists():
+            raise ElementoReportadoNoEncontrado("La actividad del mensaje no existe.")
+        mensaje = obtener_mensaje_chat(actividad_oid, elemento_id)
+        if mensaje is None:
+            raise ElementoReportadoNoEncontrado("El mensaje que intentas reportar no existe.")
+        if mensaje.get("autor_uid") == reportante.firebase_uid:
+            raise AutoReporte("No puedes reportar tus propios mensajes.")
+        snapshot = str(mensaje.get("texto") or "")
+
+    else:
+        raise ErrorServicio("Tipo de reporte no soportado.")
+
+    # Misma fórmula que Reporte.save(): reportante:tipo:elemento
+    huella = f"{reportante.pk}:{tipo}:{elemento_id}"
+    if Reporte.objects.filter(huella=huella).exists():
+        raise ReporteDuplicado("Ya reportaste este contenido")
+
+    reporte = Reporte(
+        reportante=Reportante(usuario_id=reportante.pk, nombre_mostrar=reportante.nombre_mostrar),
+        objetivo=ObjetivoReporte(
+            tipo=tipo,
+            elemento_id=elemento_id,
+            actividad_id=actividad_oid,
+            snapshot_contenido=snapshot,
+        ),
+        motivo=list(motivos),
+        detalle_usuario=detalle or "",
+        estado=Reporte.Estado.PENDIENTE,
+        huella=huella,
+    )
+    try:
+        reporte.save()
+    except (IntegrityError, DuplicateKeyError) as exc:
+        # Carrera: dos peticiones simultáneas pasaron el chequeo previo.
+        raise ReporteDuplicado("Ya reportaste este contenido") from exc
+    except DjangoValidationError as exc:
+        # full_clean() valida la unicidad de `huella` antes de insertar.
+        if hasattr(exc, "error_dict") and "huella" in exc.error_dict:
+            raise ReporteDuplicado("Ya reportaste este contenido") from exc
+        raise
+    return reporte

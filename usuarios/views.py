@@ -54,16 +54,21 @@ from .serializers import (
     TaxonomiaCatalogoSerializer,
     TaxonomiaFiltroSerializer,
     MiInscripcionSerializer,
+    CrearReporteSerializer,
 )
 from .services import (
     ActividadNoDisponible,
+    AutoReporte,
     ArchivoInvalido,
     ArchivosInvalidos,
+    ChatNoDisponible,
     CredencialesInvalidas,
     DemasiadosIntentos,
+    ElementoReportadoNoEncontrado,
     ErrorAlmacenamiento,
     ErrorServicio,
     InscripcionNoEncontrada,
+    ReporteDuplicado,
     ServicioAutenticacionNoDisponible,
     SinCupos,
     YaInscrito,
@@ -71,6 +76,7 @@ from .services import (
     procesar_cancelacion_actividad,
     _firebase_app,
     cancelar_inscripcion,
+    crear_reporte,
     enviar_correo_recuperacion,
     iniciar_sesion_firebase,
     inscribir,
@@ -1418,3 +1424,60 @@ class MisInscripcionesView(APIView):
         ordenadas = confirmadas_futuras + resto
         datos = MiInscripcionSerializer(ordenadas, many=True).data
         return Response(datos, status=status.HTTP_200_OK)
+
+
+class ReporteCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Reportar contenido",
+        description=(
+            "Crea un reporte (estado inicial `pendiente`) sobre una actividad, un usuario o un mensaje de chat. "
+            "El reportante se toma del token; no se acepta desde el cuerpo. "
+            "Para `mensaje_chat` es obligatorio `actividad_id` y el texto del mensaje se copia al reporte "
+            "(`snapshot_contenido`) como evidencia. Un mismo usuario solo puede reportar una vez cada elemento."
+        ),
+        request=CrearReporteSerializer,
+        responses=respuestas_http({
+            201: inline_serializer(
+                name="ReporteCreadoRespuesta",
+                fields={"id": serializers.CharField(), "estado": serializers.CharField()},
+            ),
+            400: OpenApiResponse(
+                description="400 Bad Request: Datos inválidos, motivos inexistentes/inactivos o intento de auto-reporte."
+            ),
+            404: OpenApiResponse(description="404 Not Found: La actividad, usuario o mensaje reportado no existe."),
+            409: OpenApiResponse(description="409 Conflict: Ya reportaste este contenido."),
+            502: OpenApiResponse(description="502 Bad Gateway: No se pudo leer el mensaje desde Firestore."),
+        }),
+    )
+    def post(self, request):
+        serializer = CrearReporteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        datos = serializer.validated_data
+
+        try:
+            reporte = crear_reporte(
+                reportante=request.user,
+                tipo=datos["tipo"],
+                elemento_id=datos["elemento_id"],
+                motivos=datos["motivos"],
+                detalle=datos.get("detalle", ""),
+                actividad_id=datos.get("actividad_id"),
+            )
+        except ElementoReportadoNoEncontrado as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except AutoReporte as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except ReporteDuplicado as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        except ChatNoDisponible as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        except DjangoValidationError as exc:
+            detalle = exc.message_dict if hasattr(exc, "message_dict") else {"detail": exc.messages}
+            return Response(detalle, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(
+            {"id": str(reporte.pk), "estado": reporte.estado},
+            status=status.HTTP_201_CREATED,
+        )

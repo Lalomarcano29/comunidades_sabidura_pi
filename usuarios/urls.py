@@ -18,6 +18,7 @@ from usuarios.views import (
     RenovarSesionView,
     ModerarMensajeChatView,
     MisInscripcionesView,
+    ReporteCreateView,
 )
 
 
@@ -51,6 +52,9 @@ urlpatterns = [
 
     #Chat
     path("actividades/<str:actividad_id>/chat/mensajes/<str:mensaje_id>/ocultar/", ModerarMensajeChatView.as_view(), name="actividades-chat-ocultar"),
+
+    # Reportes
+    path("reportes/", ReporteCreateView.as_view(), name="reportes-crear"),
 
     # Documentos y Verificación
     path("perfil/documentos/", DocumentosEntidadView.as_view(), name="perfil-documentos-empresa"),

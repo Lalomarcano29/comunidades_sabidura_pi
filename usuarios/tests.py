@@ -33,6 +33,7 @@ from usuarios.models import (
     Taxonomia,
     Ubicacion,
     PuntoGeoJSON,
+    Reporte,
 )
 from usuarios.services import (
     ArchivoInvalido,
@@ -1191,3 +1192,101 @@ class SubidaDocumentosTodoONadaTestCase(SimpleTestCase):
     @patch("usuarios.services.cloudinary.uploader.destroy", side_effect=RuntimeError("caído"))
     def test_eliminar_documento_nunca_lanza(self, _):
         eliminar_documento(DocumentoPrivado(public_id="v/1", resource_type="image", formato="jpg"))
+
+
+class ReportesTestCase(TransactionTestCase):
+    """POST /api/reportes/: los tres tipos de contenido, duplicado (409) y snapshot del mensaje."""
+
+    URL = "/api/reportes/"
+
+    def _usuario(self, n):
+        return Usuario.objects.create(
+            firebase_uid=f"uid_rep_{n}_{uuid.uuid4().hex[:6]}",
+            correo=f"rep{n}@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            nombre_mostrar=f"Usuario {n}",
+            datos_persona=DatosPersona(
+                nombres="Ana", apellidos="Perez", fecha_nacimiento=date(1990, 1, 1)
+            ),
+        )
+
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Reporte.objects.all().delete()
+        Actividad.objects.all().delete()
+        Usuario.objects.all().delete()
+        Taxonomia.objects.all().delete()
+
+        self.reportante = self._usuario(1)
+        self.otro = self._usuario(2)
+        self.motivo = Taxonomia.objects.create(
+            tipo=Taxonomia.Tipo.MOTIVO_REPORTE, nombre="Spam"
+        )
+        self.actividad = Actividad.objects.create(
+            titulo="Taller",
+            descripcion="Desc",
+            modalidad=Actividad.Modalidad.ONLINE,
+            estado=Actividad.Estado.PUBLICADA,
+            clasificacion=Clasificacion(
+                categoria=TaxonomiaRef(taxonomia_id="000000000000000000000001", nombre="Edu"),
+                nivel_esfuerzo=TaxonomiaRef(taxonomia_id="000000000000000000000002", nombre="Bajo"),
+            ),
+            horario=Horario(
+                inicio=timezone.now() + timedelta(days=1),
+                fin=timezone.now() + timedelta(days=1, hours=2),
+            ),
+            cupos=Cupos(total=5, disponible=5),
+            creador=Creador(
+                usuario_id=self.otro.pk, nombre_mostrar="Usuario 2", tipo_cuenta="persona"
+            ),
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.reportante)
+
+    def _cuerpo(self, **extra):
+        base = {
+            "tipo": "actividad",
+            "elemento_id": str(self.actividad.pk),
+            "motivos": [str(self.motivo.pk)],
+        }
+        base.update(extra)
+        return base
+
+    def _cuerpo_mensaje(self):
+        return self._cuerpo(
+            tipo="mensaje_chat",
+            elemento_id="msgABC123",
+            actividad_id=str(self.actividad.pk),
+        )
+
+    def test_reportar_actividad(self):
+        r = self.client.post(self.URL, self._cuerpo(), format="json")
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r.data["estado"], "pendiente")
+        self.assertEqual(Reporte.objects.get(pk=r.data["id"]).reportante.usuario_id, self.reportante.pk)
+
+    def test_reportar_usuario(self):
+        r = self.client.post(
+            self.URL, self._cuerpo(tipo="usuario", elemento_id=str(self.otro.pk)), format="json"
+        )
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r.data["estado"], "pendiente")
+
+    def test_reportar_mensaje_chat_copia_el_texto(self):
+        mensaje = {"autor_uid": "uid_ajeno", "texto": "mensaje ofensivo"}
+        with patch("usuarios.services.obtener_mensaje_chat", return_value=mensaje):
+            r = self.client.post(self.URL, self._cuerpo_mensaje(), format="json")
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+        rep = Reporte.objects.get(pk=r.data["id"])
+        self.assertEqual(rep.objetivo.snapshot_contenido, "mensaje ofensivo")
+        self.assertEqual(rep.objetivo.actividad_id, self.actividad.pk)
+
+    def test_duplicado_da_409(self):
+        self.assertEqual(
+            self.client.post(self.URL, self._cuerpo(), format="json").status_code,
+            status.HTTP_201_CREATED,
+        )
+        r = self.client.post(self.URL, self._cuerpo(), format="json")
+        self.assertEqual(r.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(r.data["detail"], "Ya reportaste este contenido")
+        self.assertEqual(Reporte.objects.count(), 1)
