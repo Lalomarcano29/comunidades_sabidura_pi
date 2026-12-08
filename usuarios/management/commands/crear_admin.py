@@ -69,6 +69,25 @@ class Command(BaseCommand):
             if usuario_db.rol == Usuario.Rol.ADMIN:
                 self.stdout.write(self.style.WARNING(f"La cuenta {correo} ya es administrador."))
                 return
+            if not usuario_db.is_active:
+                raise CommandError(f"La cuenta {correo} está desactivada/suspendida. No se puede promover a admin.")
+            if usuario_db.tipo_cuenta != Usuario.TipoCuenta.PERSONA:
+                raise CommandError(
+                    f"La cuenta {correo} es de tipo '{usuario_db.tipo_cuenta}'. "
+                    "Solo se pueden promover cuentas de tipo persona."
+                )
+
+            self.stdout.write(
+                self.style.WARNING(
+                    "\nCuenta existente encontrada en MongoDB:\n"
+                    f"  - ID: {usuario_db.pk}\n"
+                    f"  - Correo: {usuario_db.correo}\n"
+                    f"  - Nombre: {usuario_db.nombre_mostrar}\n"
+                    f"  - Tipo: {usuario_db.tipo_cuenta}\n"
+                    f"  - Rol actual: {usuario_db.rol}\n"
+                    f"  - Firebase UID: {usuario_db.firebase_uid}\n"
+                )
+            )
             if not self._confirmar_promocion():
                 self.stdout.write("Operación cancelada.")
                 return
@@ -86,7 +105,16 @@ class Command(BaseCommand):
 
         creado_en_firebase = False
         if fb_user is not None:
-            self.stdout.write(self.style.WARNING(f"El correo {correo} ya existe en Firebase Auth."))
+            if getattr(fb_user, "disabled", False):
+                raise CommandError(f"La cuenta {correo} está deshabilitada en Firebase Auth.")
+            self.stdout.write(
+                self.style.WARNING(
+                    "\nCuenta existente encontrada en Firebase Auth (sin perfil en MongoDB):\n"
+                    f"  - UID: {fb_user.uid}\n"
+                    f"  - Correo: {fb_user.email}\n"
+                    f"  - Nombre en Firebase: {fb_user.display_name or '(sin nombre)'}\n"
+                )
+            )
             if not self._confirmar_promocion():
                 self.stdout.write("Operación cancelada.")
                 return
