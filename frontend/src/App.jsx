@@ -29,6 +29,7 @@ function App() {
         <Route path="/mis-inscripciones" element={<Pantallas />} />
         <Route path="/perfil" element={<Pantallas />} />
         <Route path="/actividades/nueva" element={<Pantallas />} />
+        <Route path="/actividades/:id" element={<Pantallas />} />
       </Route>
     </Routes>
   );
