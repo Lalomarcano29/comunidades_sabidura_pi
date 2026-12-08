@@ -19,25 +19,47 @@ import Actividades from "./Actividades.jsx";
 import CrearActividad from "./CrearActividad.jsx";
 
 function App() {
+  const [correo, setCorreo] = useState("");
+  const [tokenRegistroPendiente, setTokenRegistroPendiente] = useState(null);
+
+  const pantallas = (
+    <Pantallas
+      correo={correo}
+      setCorreo={setCorreo}
+      tokenRegistroPendiente={tokenRegistroPendiente}
+      setTokenRegistroPendiente={setTokenRegistroPendiente}
+    />
+  );
+
   return (
     <Routes>
       <Route path="/" element={<Navigate to="/actividades" replace />} />
-      <Route path="/login" element={<Pantallas />} />
+      <Route path="/login" element={pantallas} />
+      <Route path="/registro" element={pantallas} />
+      <Route path="/recuperar-clave" element={pantallas} />
 
       <Route element={<RutaProtegida />}>
-        <Route path="/actividades" element={<Pantallas />} />
-        <Route path="/mis-inscripciones" element={<Pantallas />} />
-        <Route path="/perfil" element={<Pantallas />} />
-        <Route path="/actividades/nueva" element={<Pantallas />} />
-        <Route path="/actividades/:id" element={<Pantallas />} />
+        <Route path="/actividades" element={pantallas} />
+        <Route path="/mis-inscripciones" element={pantallas} />
+        <Route path="/perfil" element={pantallas} />
+        <Route path="/actividades/nueva" element={pantallas} />
+        <Route path="/actividades/:id" element={pantallas} />
       </Route>
     </Routes>
   );
 }
 
-function Pantallas() {
+function Pantallas({
+  correo,
+  setCorreo,
+  tokenRegistroPendiente,
+  setTokenRegistroPendiente,
+}) {
   const ubicacion = useLocation();
   const navegar = useNavigate();
+  const modoRecuperar = ubicacion.pathname === "/recuperar-clave";
+  const esRegistro = ubicacion.pathname === "/registro";
+  const destinoPendiente = ubicacion.state?.desde;
   const {
     perfil,
     estaAutenticado,
@@ -47,7 +69,6 @@ function Pantallas() {
     cerrarSesion,
   } = useAuth();
 
-  const [correo, setCorreo] = useState("");
   const [contrasena, setContrasena] = useState("");
   const [recordarme, setRecordarme] = useState(
     () => sessionStorage.getItem("cs_recordarme") !== "false",
@@ -58,14 +79,18 @@ function Pantallas() {
   const mensajeLogin = mensaje || avisoSesion;
   const errorLogin = mensaje ? esError : Boolean(avisoSesion);
   const [cargando, setCargando] = useState(false);
-  const [mostrarRegistro, setMostrarRegistro] = useState(false);
-  const [tokenRegistroPendiente, setTokenRegistroPendiente] = useState(null);
-  const [modoRecuperar, setModoRecuperar] = useState(false);
   const [avisoActividad, setAvisoActividad] = useState("");
 
   useEffect(() => {
     sessionStorage.setItem("cs_recordarme", String(recordarme));
   }, [recordarme]);
+
+  function irAPantallaPublica(ruta) {
+    setMensaje("");
+    setEsError(false);
+    setContrasena("");
+    navegar(ruta, { state: { desde: destinoPendiente } });
+  }
 
   const handleSubmitLogin = async (e) => {
     e.preventDefault();
@@ -137,8 +162,8 @@ function Pantallas() {
       setCargando(false);
     }
   };
-  if (estaAutenticado && ubicacion.pathname === "/login") {
-    return <Navigate to={ubicacion.state?.desde || "/actividades"} replace />;
+  if (estaAutenticado && (ubicacion.pathname === "/login" || esRegistro || modoRecuperar)) {
+    return <Navigate to={destinoPendiente || "/actividades"} replace />;
   }
 
   if (estaAutenticado && perfil) {
@@ -191,14 +216,14 @@ function Pantallas() {
     );
   }
 
-  if (mostrarRegistro) {
+  if (esRegistro) {
     return (
       <Registro
         tokenInicial={tokenRegistroPendiente}
         correoInicial={correo.trim()}
         onVolver={() => {
-          setMostrarRegistro(false);
           setTokenRegistroPendiente(null);
+          irAPantallaPublica("/login");
         }}
       />
     );
@@ -303,11 +328,7 @@ function Pantallas() {
 
                 <button
                   type="button"
-                  onClick={() => {
-                    setMensaje("");
-                    setEsError(false);
-                    setModoRecuperar(true);
-                  }}
+                  onClick={() => irAPantallaPublica("/recuperar-clave")}
                   style={{
                     width: "auto",
                     minHeight: "auto",
@@ -341,7 +362,7 @@ function Pantallas() {
                 <button
                   type="button"
                   className="btn-secondary"
-                  onClick={() => setMostrarRegistro(true)}
+                  onClick={() => irAPantallaPublica("/registro")}
                 >
                   Completar mi registro
                 </button>
@@ -351,9 +372,8 @@ function Pantallas() {
                 type="button"
                 className="btn-secondary"
                 onClick={() => {
-                  setMensaje("");
-                  setEsError(false);
-                  setMostrarRegistro(true);
+                  setTokenRegistroPendiente(null);
+                  irAPantallaPublica("/registro");
                 }}
               >
                 Crear una cuenta
@@ -399,11 +419,7 @@ function Pantallas() {
                 type="button"
                 className="btn-secondary"
                 disabled={cargando}
-                onClick={() => {
-                  setMensaje("");
-                  setEsError(false);
-                  setModoRecuperar(false);
-                }}
+                onClick={() => irAPantallaPublica("/login")}
               >
                 Volver a iniciar sesión
               </button>
