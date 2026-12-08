@@ -18,7 +18,16 @@ El funcionamiento de la plataforma requiere acceso a los siguientes servicios:
 - Firebase.
 - Cloudinary.
 
-Las credenciales y variables necesarias para conectar estos servicios deben configurarse localmente. Para conocer el procedimiento, consulta la [Guía de configuración](configuracion.md).
+## Configuración previa
+
+Antes de iniciar el backend y el frontend, es necesario configurar las variables de entorno correspondientes a cada componente.
+
+- **Backend:** crear el archivo `.env` en la raíz del proyecto y definir las variables necesarias para Django, MongoDB, Firebase y Cloudinary.
+- **Frontend:** crear el archivo `.env.local` dentro de la carpeta `frontend` y configurar las variables públicas de Firebase y la dirección de la API mediante `VITE_API_URL`.
+
+Los nombres de las variables, sus funciones y las indicaciones para configurarlas se encuentran detallados en la [Guía de configuración](configuracion.md).
+
+> Los archivos `.env` y `.env.local` deben mantenerse localmente y no deben subirse al repositorio. Tampoco se deben compartir credenciales ni claves privadas.
 
 ## Instalación del backend
 
