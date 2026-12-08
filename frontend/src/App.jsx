@@ -18,6 +18,8 @@ import Registro from "./Registro.jsx";
 import Perfil from "./Perfil.jsx";
 import Actividades from "./Actividades.jsx";
 import CrearActividad from "./CrearActividad.jsx";
+import RutaAdmin from "./components/RutaAdmin.jsx";
+import ChatActividad from "./ChatActividad.jsx";
 
 function App() {
   const [correo, setCorreo] = useState("");
@@ -44,8 +46,23 @@ function App() {
         <Route path="/perfil" element={pantallas} />
         <Route path="/actividades/nueva" element={pantallas} />
         <Route path="/actividades/:id" element={pantallas} />
+        <Route path="/actividades/:id/chat" element={<ChatActividad />} />
       </Route>
       <Route path="*" element={<PaginaNoEncontrada />} />
+      <Route element={<RutaAdmin />}>
+        <Route
+          path="/admin-panel/*"
+          element={
+            <main className="login-page inicio-sesion">
+              <section className="login-container">
+                <h1>Panel de administración</h1>
+                <p className="login-subtitle">El panel está en desarrollo.</p>
+                <Link to="/actividades">Volver al catálogo</Link>
+              </section>
+            </main>
+          }
+        />
+      </Route>
     </Routes>
   );
 }

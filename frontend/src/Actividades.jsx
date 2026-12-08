@@ -86,8 +86,6 @@ export default function Actividades({
   const [actividadDetalleId, setActividadDetalleId] = useState(null);
   const [actividadACancelarInscripcion, setActividadACancelarInscripcion] =
     useState(null);
-  const [chatHabilitadoActividadId, setChatHabilitadoActividadId] =
-    useState(null);
 
   const dialogCancelarRef = useRef(null);
   const botonNoCancelarRef = useRef(null);
@@ -456,9 +454,6 @@ export default function Actividades({
       void cargarMisInscripciones();
       ajustarCupoLocal(actividad.id, 1);
 
-      if (String(chatHabilitadoActividadId) === idStr) {
-        setChatHabilitadoActividadId(null);
-      }
       if (resultadoInscripcion?.actividadId === idStr) {
         setResultadoInscripcion(null);
       }
@@ -838,14 +833,9 @@ export default function Actividades({
                     type="button"
                     className="btn-secondary"
                     onClick={() => {
-                      setChatHabilitadoActividadId(
-                        String(resultadoInscripcion.actividadId),
-                      );
-                      setMensajeAccion(
-                        "Sala de chat habilitada para esta actividad.",
-                      );
-                      setErrorAccion(false);
+                      const id = String(resultadoInscripcion.actividadId);
                       cerrarDialogoResultado();
+                      navegar(`/actividades/${encodeURIComponent(id)}/chat`);
                     }}
                   >
                     Ir al chat
@@ -1185,6 +1175,22 @@ export default function Actividades({
             </section>
 
             {renderControlesInscripcion(actividadDetalle)}
+            {(inscritasIds.includes(String(actividadDetalle.id)) ||
+              (perfil?.id &&
+                String(perfil.id) ===
+                  String(actividadDetalle.creador?.usuario_id))) && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() =>
+                  navegar(
+                    `/actividades/${encodeURIComponent(String(actividadDetalle.id))}/chat`,
+                  )
+                }
+              >
+                Ir al chat
+              </button>
+            )}
           </article>
         </div>
         {renderBarraInferior()}
@@ -1317,6 +1323,19 @@ export default function Actividades({
                             {formatearFechaHora(resumen?.fecha_inicio)} ·{" "}
                             {resumen?.comuna || "Modalidad online"}
                           </p>
+                          {inscripcion.estado === "confirmada" && (
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={() =>
+                                navegar(
+                                  `/actividades/${encodeURIComponent(id)}/chat`,
+                                )
+                              }
+                            >
+                              Ir al chat
+                            </button>
+                          )}
                           {permiteCancelar && (
                             <button
                               type="button"
