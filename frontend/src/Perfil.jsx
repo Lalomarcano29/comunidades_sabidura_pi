@@ -6,6 +6,7 @@ import {
   enviarDocumentosOrganizacion,
   obtenerCatalogoHabilidades,
   obtenerMiPerfil,
+  ejecutarSolicitudAutenticada,
 } from "./api.js";
 import { useAuth } from "./context/useAuth.js";
 import IconoSilueta from "./components/IconoSilueta.jsx";
@@ -100,24 +101,12 @@ export default function Perfil({
     setEsError(Boolean(error));
   }
 
-  async function ejecutarConAuth(operacion) {
-    let token = await obtenerTokenValido();
-    if (!token) {
-      throw new Error("Vuelve a iniciar sesión para continuar.");
-    }
-
-    try {
-      return await operacion(token);
-    } catch (error) {
-      if (error?.status === 401) {
-        const renovado = await renovarToken();
-        if (renovado) {
-          return await operacion(renovado);
-        }
-      }
-      throw error;
-    }
-  }
+  function ejecutarConAuth(operacion) {
+  return ejecutarSolicitudAutenticada(operacion, {
+    obtenerTokenValido,
+    renovarToken,
+  });
+}
 
   async function refrescarPerfilSilencioso() {
     try {

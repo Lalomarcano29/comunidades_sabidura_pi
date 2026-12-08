@@ -5,6 +5,7 @@ import {
   actualizarActividad,
   buscarActividadesCercanas,
   cancelarInscripcionActividad,
+  ejecutarSolicitudAutenticada,
   inscribirActividad,
   listarActividades,
   listarMisInscripciones,
@@ -171,26 +172,14 @@ export default function Actividades({
   }, [resultadoInscripcion]);
 
   const ejecutarConAuth = useCallback(
-    async (operacion) => {
-      let token = await obtenerTokenValido();
-      if (!token) {
-        throw new Error("Vuelve a iniciar sesión para continuar.");
-      }
-
-      try {
-        return await operacion(token);
-      } catch (error) {
-        if (error?.status === 401) {
-          const renovado = await renovarToken();
-          if (renovado) {
-            return await operacion(renovado);
-          }
-        }
-        throw error;
-      }
-    },
+    (operacion) =>
+      ejecutarSolicitudAutenticada(operacion, {
+        obtenerTokenValido,
+        renovarToken,
+      }),
     [obtenerTokenValido, renovarToken],
   );
+
   useEffect(() => {
     if (!idFicha) return;
 
