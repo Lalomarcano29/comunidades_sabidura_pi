@@ -38,8 +38,9 @@ from .models import (
     Usuario,
     VerificacionPublicador,
     Inscripcion,
+    Reporte,
 )
-from .permissions import PuedePublicarActividad, EsPersonaFisica
+from .permissions import PuedePublicarActividad, EsPersonaFisica, EsAdmin, NoEsOrganizacion
 from .serializers import (
     ActividadSerializer,
     ActividadUpdateSerializer,
@@ -55,6 +56,9 @@ from .serializers import (
     TaxonomiaFiltroSerializer,
     MiInscripcionSerializer,
     CrearReporteSerializer,
+    AdminReporteSerializer,
+    BloquearActividadSerializer,
+    ResolverReporteSerializer,
 )
 from .services import (
     ActividadNoDisponible,
@@ -72,6 +76,12 @@ from .services import (
     ServicioAutenticacionNoDisponible,
     SinCupos,
     YaInscrito,
+    AccionModeracionInvalida,
+    ActividadYaBloqueada,
+    ReporteNoEncontrado,
+    ReporteYaResuelto,
+    bloquear_actividad,
+    resolver_reporte,
     agregar_miembro_chat,
     procesar_cancelacion_actividad,
     _firebase_app,
@@ -1038,7 +1048,7 @@ def _obtener_ip_cliente(request) -> str | None:
 
 
 class ActividadInscripcionView(APIView):
-    permission_classes = [IsAuthenticated, EsPersonaFisica]
+    permission_classes = [IsAuthenticated, NoEsOrganizacion]
 
     @extend_schema(
         summary="Inscribirse a una actividad",
@@ -1279,8 +1289,8 @@ class RenovarSesionView(APIView):
     )
     def post(self, request):
         refresh_token = request.data.get("refresh_token")
-        if not refresh_token:
-            return Response({"detail": "Se requiere el refresh_token."}, status=status.HTTP_400_BAD_REQUEST)
+        if not refresh_token or not isinstance(refresh_token, str):
+            return Response({"detail": "Se requiere un refresh_token válido."}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
             from .services import renovar_sesion_firebase, TokenFirebaseInvalido, ServicioAutenticacionNoDisponible
@@ -1481,3 +1491,172 @@ class ReporteCreateView(APIView):
             {"id": str(reporte.pk), "estado": reporte.estado},
             status=status.HTTP_201_CREATED,
         )
+
+
+class AdminReporteListView(APIView):
+    permission_classes = [IsAuthenticated, EsAdmin]
+
+    @extend_schema(
+        summary="Listar reportes (Admin)",
+        description="Lista paginada de reportes ordenados por fecha (más recientes primero). Filtrable por ?estado=.",
+        parameters=[
+            OpenApiParameter(
+                name="estado",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                enum=[c for c, _ in Reporte.Estado.choices],
+            ),
+            OpenApiParameter(name="page", type=int, location=OpenApiParameter.QUERY, required=False, default=1),
+            OpenApiParameter(name="page_size", type=int, location=OpenApiParameter.QUERY, required=False, default=20),
+        ],
+        responses=respuestas_http({
+            200: inline_serializer(
+                name="AdminReportePaginado",
+                fields={
+                    "count": serializers.IntegerField(),
+                    "page": serializers.IntegerField(),
+                    "page_size": serializers.IntegerField(),
+                    "results": AdminReporteSerializer(many=True),
+                },
+            ),
+            400: OpenApiResponse(description="400 Bad Request: Parámetro 'estado' o paginación inválidos."),
+        }),
+    )
+    def get(self, request):
+        estado_raw = request.query_params.get("estado")
+        filtros = {}
+        if estado_raw is not None and str(estado_raw).strip() != "":
+            estado = str(estado_raw).strip().lower()
+            estados_validos = {c for c, _ in Reporte.Estado.choices}
+            if estado not in estados_validos:
+                return Response(
+                    {"estado": ["Estado inválido. Use: pendiente, en_revision, resuelto o descartado."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            filtros["estado"] = estado
+
+        try:
+            page = max(int(request.query_params.get("page", 1)), 1)
+            page_size = min(max(int(request.query_params.get("page_size", 20)), 1), 100)
+        except (TypeError, ValueError):
+            return Response({"detail": "Parámetros de paginación inválidos."}, status=status.HTTP_400_BAD_REQUEST)
+
+        qs = Reporte.objects.filter(**filtros).order_by("-fecha_reporte")
+        total = qs.count()
+        inicio = (page - 1) * page_size
+        items = list(qs[inicio : inicio + page_size])
+
+        return Response(
+            {
+                "count": total,
+                "page": page,
+                "page_size": page_size,
+                "results": AdminReporteSerializer(items, many=True).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class AdminReporteDetalleView(APIView):
+    permission_classes = [IsAuthenticated, EsAdmin]
+
+    @extend_schema(
+        summary="Detalle de reporte (Admin)",
+        description="Devuelve objetivo, motivos, detalle, copia del contenido (snapshot), reportante y resolución.",
+        responses=respuestas_http({
+            200: AdminReporteSerializer,
+            400: OpenApiResponse(description="400 Bad Request: ID inválido."),
+            404: OpenApiResponse(description="404 Not Found: Reporte no encontrado."),
+        }),
+    )
+    def get(self, request, reporte_id):
+        try:
+            oid = ObjectId(str(reporte_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "ID de reporte inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
+        reporte = Reporte.objects.filter(pk=oid).first()
+        if not reporte:
+            return Response({"detail": "Reporte no encontrado."}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response(AdminReporteSerializer(reporte).data, status=status.HTTP_200_OK)
+
+
+class AdminReporteResolverView(APIView):
+    permission_classes = [IsAuthenticated, EsAdmin]
+
+    @extend_schema(
+        summary="Resolver o descartar reporte (Admin)",
+        description="Registra la resolución administrativa y ejecuta la acción preventiva (ocultar mensaje, bloquear actividad o suspender cuenta).",
+        request=ResolverReporteSerializer,
+        responses=respuestas_http({
+            200: AdminReporteSerializer,
+            400: OpenApiResponse(description="400 Bad Request: Datos inválidos o acción incompatible con el objetivo."),
+            404: OpenApiResponse(description="404 Not Found: Reporte o elemento objetivo no encontrado."),
+            409: OpenApiResponse(description="409 Conflict: El reporte ya fue resuelto."),
+        }),
+    )
+    def post(self, request, reporte_id):
+        try:
+            oid = ObjectId(str(reporte_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "ID de reporte inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = ResolverReporteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        datos = serializer.validated_data
+
+        try:
+            reporte = resolver_reporte(
+                reporte_id=oid,
+                admin=request.user,
+                accion=datos["accion"],
+                estado=datos["estado"],
+                observacion=datos.get("observacion", ""),
+            )
+        except ReporteNoEncontrado as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except ElementoReportadoNoEncontrado as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except ActividadNoDisponible as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except ReporteYaResuelto as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        except AccionModeracionInvalida as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(AdminReporteSerializer(reporte).data, status=status.HTTP_200_OK)
+
+
+class AdminActividadBloquearView(APIView):
+    permission_classes = [IsAuthenticated, EsAdmin]
+
+    @extend_schema(
+        summary="Bloquear actividad preventivamente (Admin)",
+        description="Cambia la actividad a estado 'bloqueada' sin reporte previo, registra moderación y deja su chat en solo lectura.",
+        request=BloquearActividadSerializer,
+        responses=respuestas_http({
+            200: ActividadSerializer,
+            400: OpenApiResponse(description="400 Bad Request: ID o motivo inválido."),
+            404: OpenApiResponse(description="404 Not Found: Actividad no encontrada."),
+            409: OpenApiResponse(description="409 Conflict: La actividad ya está bloqueada."),
+        }),
+    )
+    def post(self, request, actividad_id):
+        try:
+            oid = ObjectId(str(actividad_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "ID de actividad inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = BloquearActividadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            actividad = bloquear_actividad(oid, request.user, serializer.validated_data["motivo"])
+        except ActividadNoDisponible as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except ActividadYaBloqueada as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+
+        return Response(ActividadSerializer(actividad, context={"request": request}).data, status=status.HTTP_200_OK)

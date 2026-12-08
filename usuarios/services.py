@@ -33,6 +33,8 @@ from .models import (
     Reporte,
     Reportante,
     Usuario,
+    Moderacion,
+    ResolucionAdmin
 )
 
 logger = logging.getLogger(__name__)
@@ -244,6 +246,10 @@ def coleccion_actividad_chat(actividad_id):
 def sincronizar_sala_chat_actividad(actividad: Actividad) -> None:
     try:
         creador = Usuario.objects.only("firebase_uid").get(pk=actividad.creador.usuario_id)
+        solo_lectura = actividad.estado in (
+            Actividad.Estado.BLOQUEADA,
+            Actividad.Estado.CANCELADA,
+        )
         _doc_actividad(actividad.pk).set(
             {
                 "actividad_id": str(actividad.pk),
@@ -251,6 +257,7 @@ def sincronizar_sala_chat_actividad(actividad: Actividad) -> None:
                 "creador_usuario_id": str(actividad.creador.usuario_id),
                 "creador_firebase_uid": creador.firebase_uid,
                 "estado": actividad.estado,
+                "solo_lectura": solo_lectura,
                 "actualizado_en": fb_firestore.SERVER_TIMESTAMP,
             },
             merge=True,
@@ -820,9 +827,9 @@ def enviar_correo_recuperacion(correo: str) -> None:
         raise ErrorServicio("No fue posible procesar la solicitud de recuperación.")
 
 
-def procesar_cancelacion_actividad(actividad_id) -> int:
+def procesar_cancelacion_actividad(actividad_id, por_moderacion: bool = False) -> int:
     """
-    Busca todas las inscripciones confirmadas de una actividad cancelada,
+    Busca todas las inscripciones confirmadas de una actividad cancelada o bloqueada,
     las pasa a estado 'cancelada' y notifica a los usuarios afectados.
     Retorna la cantidad de usuarios notificados.
     """
@@ -835,17 +842,25 @@ def procesar_cancelacion_actividad(actividad_id) -> int:
     contador = 0
 
     for inscripcion in inscripciones_afectadas:
-        # Cambiamos el estado
         inscripcion.estado = Inscripcion.Estado.CANCELADA
         inscripcion.fecha_cancelacion = ahora
         inscripcion.save(update_fields=['estado', 'fecha_cancelacion'])
 
-        # Notificamos al usuario
+        titulo_act = inscripcion.actividad_resumen.titulo
+        if por_moderacion:
+            titulo_notif = "Actividad bloqueada"
+            mensaje_notif = f"Lamentamos informarte que la actividad '{titulo_act}' ha sido suspendida por moderación."
+            tipo_notif = "actividad_bloqueada"
+        else:
+            titulo_notif = "Actividad suspendida"
+            mensaje_notif = f"Lamentamos informarte que la actividad '{titulo_act}' ha sido cancelada por el organizador."
+            tipo_notif = "actividad_cancelada"
+
         crear_notificacion_usuario(
             firebase_uid=inscripcion.usuario.firebase_uid,
-            titulo="Actividad suspendida",
-            mensaje=f"Lamentamos informarte que la actividad '{inscripcion.actividad_resumen.titulo}' ha sido cancelada por el organizador.",
-            tipo="actividad_cancelada",
+            titulo=titulo_notif,
+            mensaje=mensaje_notif,
+            tipo=tipo_notif,
             metadata={
                 "actividad_id": str(actividad_id),
                 "inscripcion_id": str(inscripcion.pk),
@@ -976,4 +991,154 @@ def crear_reporte(
         if hasattr(exc, "error_dict") and "huella" in exc.error_dict:
             raise ReporteDuplicado("Ya reportaste este contenido") from exc
         raise
+    return reporte
+
+
+class ReporteNoEncontrado(ErrorServicio):
+    pass
+
+
+class ReporteYaResuelto(ErrorServicio):
+    pass
+
+
+class AccionModeracionInvalida(ErrorServicio):
+    pass
+
+
+class ActividadYaBloqueada(ErrorServicio):
+    pass
+
+
+def bloquear_actividad(actividad_id, admin: Usuario, motivo: str) -> Actividad:
+    """Bloquea una actividad preventivamente, cancela inscripciones activas y deja su chat en solo lectura."""
+    actividad = Actividad.objects.filter(pk=ObjectId(str(actividad_id))).first()
+    if actividad is None:
+        raise ActividadNoDisponible("La actividad no existe.")
+    if actividad.estado == Actividad.Estado.BLOQUEADA:
+        raise ActividadYaBloqueada("La actividad ya se encuentra bloqueada.")
+
+    actividad.estado = Actividad.Estado.BLOQUEADA
+    actividad.moderacion = Moderacion(
+        bloqueado_por_admin_id=admin.pk,
+        motivo=motivo.strip(),
+        fecha_bloqueo=timezone.now(),
+    )
+    actividad.save()
+    sincronizar_sala_chat_actividad(actividad)
+    procesar_cancelacion_actividad(actividad.pk, por_moderacion=True)
+
+    creador = Usuario.objects.filter(pk=actividad.creador.usuario_id).only("firebase_uid").first()
+    if creador:
+        crear_notificacion_usuario(
+            firebase_uid=creador.firebase_uid,
+            titulo="Actividad bloqueada por moderación",
+            mensaje=f"Tu actividad '{actividad.titulo}' fue bloqueada. Motivo: {motivo.strip()}",
+            tipo="actividad_bloqueada",
+            metadata={"actividad_id": str(actividad.pk)},
+        )
+    return actividad
+
+
+def suspender_cuenta(usuario_id, admin: Usuario) -> Usuario:
+    """Desactiva la cuenta (is_active=False), la deshabilita en Firebase Auth y revoca sus refresh tokens."""
+    objetivo = Usuario.objects.filter(pk=ObjectId(str(usuario_id))).first()
+    if objetivo is None:
+        raise ElementoReportadoNoEncontrado("El usuario objetivo no existe.")
+    if objetivo.pk == admin.pk:
+        raise AccionModeracionInvalida("No puedes suspender tu propia cuenta de administrador.")
+    if objetivo.es_admin:
+        raise AccionModeracionInvalida("No se puede suspender a otro administrador desde la API.")
+
+    objetivo.is_active = False
+    objetivo.save(update_fields=["is_active"])
+
+    try:
+        app = _firebase_app()
+        fb_auth.update_user(objetivo.firebase_uid, disabled=True, app=app)
+        fb_auth.revoke_refresh_tokens(objetivo.firebase_uid, app=app)
+    except Exception:
+        logger.exception("Cuenta %s desactivada, pero falló la revocación/deshabilitación en Firebase.", objetivo.pk)
+    return objetivo
+
+
+def resolver_reporte(
+    reporte_id,
+    admin: Usuario,
+    accion: str,
+    estado: str,
+    observacion: str = "",
+) -> Reporte:
+    """Resuelve o descarta un reporte ejecutando la acción preventiva correspondiente."""
+    reporte = Reporte.objects.filter(pk=ObjectId(str(reporte_id))).first()
+    if reporte is None:
+        raise ReporteNoEncontrado("El reporte no existe.")
+
+    if reporte.estado in (Reporte.Estado.RESUELTO, Reporte.Estado.DESCARTADO):
+        raise ReporteYaResuelto("Este reporte ya fue resuelto anteriormente.")
+
+    if estado == Reporte.Estado.DESCARTADO and accion != ResolucionAdmin.Accion.SIN_ACCION:
+        raise AccionModeracionInvalida(
+            "Un reporte descartado solo puede registrarse con la acción 'sin_accion'."
+        )
+
+    tipo_obj = reporte.objetivo.tipo
+    elem_id = reporte.objetivo.elemento_id
+    obs_limpia = (observacion or "").strip()
+
+    if accion == ResolucionAdmin.Accion.CONTENIDO_OCULTADO:
+        if tipo_obj != ObjetivoReporte.Tipo.MENSAJE_CHAT or not reporte.objetivo.actividad_id:
+            raise AccionModeracionInvalida(
+                "La acción 'contenido_ocultado' solo aplica a reportes de mensajes de chat."
+            )
+        exito = moderar_chat(reporte.objetivo.actividad_id, elem_id, admin.pk)
+        if not exito:
+            raise ElementoReportadoNoEncontrado("El mensaje reportado ya no existe en Firestore.")
+
+    elif accion == ResolucionAdmin.Accion.ACTIVIDAD_BLOQUEADA:
+        if tipo_obj != ObjetivoReporte.Tipo.ACTIVIDAD:
+            raise AccionModeracionInvalida(
+                "La acción 'actividad_bloqueada' solo aplica a reportes de actividades."
+            )
+        motivo = obs_limpia or "Bloqueada por revisión de reporte comunitario."
+        try:
+            bloquear_actividad(elem_id, admin, motivo)
+        except ActividadYaBloqueada:
+            pass  # Si ya estaba bloqueada por otro reporte, permitimos cerrar este reporte.
+
+    elif accion == ResolucionAdmin.Accion.CUENTA_SUSPENDIDA:
+        if tipo_obj != ObjetivoReporte.Tipo.USUARIO:
+            raise AccionModeracionInvalida(
+                "La acción 'cuenta_suspendida' solo aplica a reportes de usuarios."
+            )
+        suspender_cuenta(elem_id, admin)
+
+    elif accion == ResolucionAdmin.Accion.ADVERTENCIA:
+        # Si el objetivo es un usuario o una actividad, notificamos al usuario involucrado
+        uid_destino = None
+        if tipo_obj == ObjetivoReporte.Tipo.USUARIO:
+            u = Usuario.objects.filter(pk=ObjectId(elem_id)).only("firebase_uid").first()
+            uid_destino = u.firebase_uid if u else None
+        elif tipo_obj == ObjetivoReporte.Tipo.ACTIVIDAD:
+            act = Actividad.objects.filter(pk=ObjectId(elem_id)).first()
+            if act:
+                u = Usuario.objects.filter(pk=act.creador.usuario_id).only("firebase_uid").first()
+                uid_destino = u.firebase_uid if u else None
+        if uid_destino:
+            crear_notificacion_usuario(
+                firebase_uid=uid_destino,
+                titulo="Advertencia de moderación",
+                mensaje=obs_limpia or "Recibiste una advertencia por incumplimiento de normas comunitarias.",
+                tipo="advertencia_moderacion",
+                metadata={"reporte_id": str(reporte.pk)},
+            )
+
+    reporte.estado = estado
+    reporte.resolucion_admin = ResolucionAdmin(
+        admin_id=admin.pk,
+        accion_tomada=accion,
+        observacion=obs_limpia,
+        fecha_resolucion=timezone.now(),
+    )
+    reporte.save()
     return reporte

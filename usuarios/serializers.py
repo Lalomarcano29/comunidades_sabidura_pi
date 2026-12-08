@@ -10,6 +10,8 @@ from .models import (
     Usuario,
     Actividad,
     ObjetivoReporte,
+    Reporte,
+    ResolucionAdmin,
 )
 
 class ImagenSerializer(serializers.Serializer):
@@ -533,3 +535,56 @@ class CrearReporteSerializer(serializers.Serializer):
             attrs["actividad_id"] = None
 
         return attrs
+
+
+class AdminReportanteSerializer(serializers.Serializer):
+    usuario_id = serializers.CharField(read_only=True)
+    nombre_mostrar = serializers.CharField(read_only=True)
+
+
+class AdminObjetivoReporteSerializer(serializers.Serializer):
+    tipo = serializers.CharField(read_only=True)
+    elemento_id = serializers.CharField(read_only=True)
+    actividad_id = serializers.SerializerMethodField()
+    snapshot_contenido = serializers.CharField(read_only=True)
+
+    def get_actividad_id(self, obj) -> str | None:
+        return str(obj.actividad_id) if obj.actividad_id else None
+
+
+class AdminResolucionSerializer(serializers.Serializer):
+    admin_id = serializers.CharField(read_only=True)
+    accion_tomada = serializers.CharField(read_only=True)
+    observacion = serializers.CharField(read_only=True)
+    fecha_resolucion = serializers.DateTimeField(read_only=True)
+
+
+class AdminReporteSerializer(serializers.Serializer):
+    id = serializers.CharField(read_only=True, source="pk")
+    estado = serializers.CharField(read_only=True)
+    fecha_reporte = serializers.DateTimeField(read_only=True)
+    reportante = AdminReportanteSerializer(read_only=True)
+    objetivo = AdminObjetivoReporteSerializer(read_only=True)
+    motivos = TaxonomiaRefSerializer(source="motivo", many=True, read_only=True)
+    detalle_usuario = serializers.CharField(read_only=True)
+    resolucion_admin = AdminResolucionSerializer(read_only=True, allow_null=True)
+
+
+class ResolverReporteSerializer(serializers.Serializer):
+    accion = serializers.ChoiceField(choices=ResolucionAdmin.Accion.choices)
+    estado = serializers.ChoiceField(
+        choices=[Reporte.Estado.RESUELTO, Reporte.Estado.DESCARTADO]
+    )
+    observacion = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=1000
+    )
+
+
+class BloquearActividadSerializer(serializers.Serializer):
+    motivo = serializers.CharField(min_length=5, max_length=1000)
+
+    def validate_motivo(self, value):
+        limpio = value.strip()
+        if len(limpio) < 5:
+            raise serializers.ValidationError("El motivo debe tener al menos 5 caracteres.")
+        return limpio

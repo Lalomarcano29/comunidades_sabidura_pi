@@ -19,6 +19,10 @@ from usuarios.views import (
     ModerarMensajeChatView,
     MisInscripcionesView,
     ReporteCreateView,
+    AdminActividadBloquearView,
+    AdminReporteDetalleView,
+    AdminReporteListView,
+    AdminReporteResolverView,
 )
 
 
@@ -59,4 +63,10 @@ urlpatterns = [
     # Documentos y Verificación
     path("perfil/documentos/", DocumentosEntidadView.as_view(), name="perfil-documentos-empresa"),
     path("perfil/verificacion-persona/", SolicitudVerificacionPersonaView.as_view(), name="perfil-verificacion-persona"),
+
+    # Administración y Moderación (HU-030)
+    path("admin/reportes/", AdminReporteListView.as_view(), name="admin-reportes-list"),
+    path("admin/reportes/<str:reporte_id>/", AdminReporteDetalleView.as_view(), name="admin-reportes-detalle"),
+    path("admin/reportes/<str:reporte_id>/resolver/", AdminReporteResolverView.as_view(), name="admin-reportes-resolver"),
+    path("admin/actividades/<str:actividad_id>/bloquear/", AdminActividadBloquearView.as_view(), name="admin-actividades-bloquear"),
 ]
