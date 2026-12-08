@@ -4,13 +4,16 @@ import os
 import time
 from functools import lru_cache
 import cloudinary
+import cloudinary.exceptions
 import cloudinary.uploader
 import cloudinary.utils
 import firebase_admin
 import requests
 from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import connections, router, transaction, IntegrityError
 from django.utils import timezone
+from django.utils.text import slugify
 from firebase_admin import auth as fb_auth
 from firebase_admin import credentials as fb_credentials
 from firebase_admin import firestore as fb_firestore
@@ -18,6 +21,7 @@ from firebase_admin.exceptions import FirebaseError
 from pymongo import MongoClient
 from pymongo.errors import PyMongoError, DuplicateKeyError
 from bson.objectid import ObjectId
+from PIL import Image, UnidentifiedImageError
 from .models import (
     Actividad,
     ActividadResumen,
@@ -25,8 +29,15 @@ from .models import (
     DocumentoPrivado,
     Imagen,
     Inscripcion,
+    ObjetivoReporte,
     ParticipanteResumen,
+    Reporte,
+    Reportante,
     Usuario,
+    Moderacion,
+    ResolucionAdmin,
+    RevisionAdmin,
+    Taxonomia,
 )
 
 logger = logging.getLogger(__name__)
@@ -70,14 +81,45 @@ class InscripcionNoEncontrada(ErrorServicio):
 class ArchivoInvalido(ErrorServicio):
     pass
 
+
+class ArchivosInvalidos(ArchivoInvalido):
+    """Uno o más archivos de un lote fueron rechazados. `errores` = {campo: mensaje}."""
+
+    def __init__(self, errores: dict[str, str]):
+        self.errores = errores
+        super().__init__("; ".join(errores.values()))
+
+
+class ErrorAlmacenamiento(ErrorServicio):
+    """Cloudinary no está disponible o falló por causas ajenas al archivo (-> 502)."""
+
+
 class CredencialesInvalidas(ErrorServicio):
     """Correo/contraseña incorrectos. Mensaje deliberadamente genérico."""
+
 
 class DemasiadosIntentos(ErrorServicio):
     """Firebase bloqueó temporalmente los intentos de inicio de sesión."""
 
+
 class ServicioAutenticacionNoDisponible(ErrorServicio):
     """No se pudo contactar o configurar Firebase Auth."""
+
+
+class ElementoReportadoNoEncontrado(ErrorServicio):
+    """La actividad, usuario o mensaje de chat que se quiere reportar no existe (-> 404)."""
+
+
+class AutoReporte(ErrorServicio):
+    """El usuario intentó reportar su propio contenido o su propia cuenta (-> 400)."""
+
+
+class ReporteDuplicado(ErrorServicio):
+    """Ya existe un reporte con la misma huella reportante:tipo:elemento (-> 409)."""
+
+
+class ChatNoDisponible(ErrorServicio):
+    """Firestore no respondió al leer un mensaje del chat (-> 502)."""
 
 
 # FIREBASE ADMIN & CLOUD FIRESTORE
@@ -207,6 +249,10 @@ def coleccion_actividad_chat(actividad_id):
 def sincronizar_sala_chat_actividad(actividad: Actividad) -> None:
     try:
         creador = Usuario.objects.only("firebase_uid").get(pk=actividad.creador.usuario_id)
+        solo_lectura = actividad.estado in (
+            Actividad.Estado.BLOQUEADA,
+            Actividad.Estado.CANCELADA,
+        )
         _doc_actividad(actividad.pk).set(
             {
                 "actividad_id": str(actividad.pk),
@@ -214,6 +260,7 @@ def sincronizar_sala_chat_actividad(actividad: Actividad) -> None:
                 "creador_usuario_id": str(actividad.creador.usuario_id),
                 "creador_firebase_uid": creador.firebase_uid,
                 "estado": actividad.estado,
+                "solo_lectura": solo_lectura,
                 "actualizado_en": fb_firestore.SERVER_TIMESTAMP,
             },
             merge=True,
@@ -287,6 +334,56 @@ def _configurar_cloudinary() -> None:
         )
 
 
+_TIPO_POR_EXTENSION = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".pdf": "application/pdf",
+}
+
+
+def _detectar_tipo_real(archivo) -> str | None:
+    """Detecta el tipo por firma (magic bytes), ignorando nombre y Content-Type del cliente."""
+    archivo.seek(0)
+    cabecera = archivo.read(12)
+    archivo.seek(0)
+    if cabecera.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if cabecera.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if cabecera[:4] == b"RIFF" and cabecera[8:12] == b"WEBP":
+        return "image/webp"
+    if cabecera.startswith(b"%PDF-"):
+        return "application/pdf"
+    return None
+
+
+def _verificar_imagen_decodificable(archivo) -> None:
+    """Descarta imágenes corruptas o truncadas antes de gastar una llamada a Cloudinary."""
+    try:
+        with Image.open(archivo) as img:
+            img.verify()
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, SyntaxError, ValueError) as exc:
+        raise ArchivoInvalido("La imagen está dañada o no se pudo leer.") from exc
+    finally:
+        archivo.seek(0)
+
+
+def _subir_a_cloudinary(archivo, **opciones):
+    """Envuelve uploader.upload traduciendo sus errores a excepciones de negocio."""
+    try:
+        return cloudinary.uploader.upload(archivo, **opciones)
+    except cloudinary.exceptions.BadRequest as exc:
+        # 400 de Cloudinary: archivo rechazado (formato no permitido, imagen inválida...).
+        logger.warning("Cloudinary rechazó el archivo: %s", exc)
+        raise ArchivoInvalido("El servicio de imágenes rechazó el archivo. Verifica que sea válido.") from exc
+    except Exception as exc:
+        # Credenciales, rate limit, 5xx, timeouts, red... no es culpa del usuario.
+        logger.exception("Fallo al subir a Cloudinary")
+        raise ErrorAlmacenamiento("No fue posible guardar el archivo. Intenta nuevamente más tarde.") from exc
+
+
 def _validar_archivo(
     archivo,
     tipos_mime: set[str],
@@ -311,6 +408,15 @@ def _validar_archivo(
     if tamano <= 0 or tamano > tamano_max:
         raise ArchivoInvalido("El tamaño del archivo no es válido o supera el máximo permitido.")
 
+    # El nombre y el Content-Type los controla el cliente: se verifica el contenido real.
+    tipo_real = _detectar_tipo_real(archivo)
+    if tipo_real is None or tipo_real not in tipos_mime:
+        raise ArchivoInvalido("El contenido del archivo no corresponde a un formato permitido.")
+    if _TIPO_POR_EXTENSION[extension] != tipo_real:
+        raise ArchivoInvalido("La extensión del archivo no coincide con su contenido.")
+    if tipo_real != "application/pdf":
+        _verificar_imagen_decodificable(archivo)
+
     return extension
 
 
@@ -318,7 +424,7 @@ def subir_imagen(archivo, carpeta: str = "actividades") -> Imagen:
     """Sube una imagen pública y devuelve el embebido Imagen (solo public_id)."""
     _validar_archivo(archivo, _TIPOS_IMAGEN, _EXTENSIONES_IMAGEN, _TAMANO_MAX_IMAGEN)
     _configurar_cloudinary()
-    resultado = cloudinary.uploader.upload(
+    resultado = _subir_a_cloudinary(
         archivo,
         folder=carpeta,
         resource_type="image",
@@ -328,16 +434,17 @@ def subir_imagen(archivo, carpeta: str = "actividades") -> Imagen:
     return Imagen(public_id=resultado["public_id"])
 
 
-def subir_documento(archivo, carpeta: str = "verificaciones") -> DocumentoPrivado:
-    """Sube un documento sensible como type='authenticated' con formatos estrictos."""
-    extension = _validar_archivo(
-        archivo, _TIPOS_DOCUMENTO, _EXTENSIONES_DOCUMENTO, _TAMANO_MAX_DOCUMENTO
-    )
+def _validar_documento(archivo) -> str:
+    return _validar_archivo(archivo, _TIPOS_DOCUMENTO, _EXTENSIONES_DOCUMENTO, _TAMANO_MAX_DOCUMENTO)
+
+
+def _enviar_documento(archivo, extension: str, carpeta: str) -> DocumentoPrivado:
+    """Sube un documento ya validado como type='authenticated' con formatos estrictos."""
     _configurar_cloudinary()
     es_pdf = extension == ".pdf"
     recurso_cloudinary = "raw" if es_pdf else "image"
 
-    resultado = cloudinary.uploader.upload(
+    resultado = _subir_a_cloudinary(
         archivo,
         folder=carpeta,
         resource_type=recurso_cloudinary,
@@ -354,6 +461,68 @@ def subir_documento(archivo, carpeta: str = "verificaciones") -> DocumentoPrivad
         ),
         formato=formato,
     )
+
+
+def subir_documento(archivo, carpeta: str = "verificaciones") -> DocumentoPrivado:
+    """Valida y sube un único documento sensible."""
+    return _enviar_documento(archivo, _validar_documento(archivo), carpeta)
+
+
+def subir_documentos(archivos: dict, carpeta: str = "verificaciones") -> dict[str, DocumentoPrivado]:
+    """
+    Sube varios documentos como una unidad (todo o nada).
+
+    1. Valida TODOS antes de subir cualquiera; reporta los errores de cada campo juntos.
+    2. Si algo falla durante la subida, borra de Cloudinary lo ya subido y relanza.
+    """
+    errores, extensiones = {}, {}
+    for campo, archivo in archivos.items():
+        try:
+            extensiones[campo] = _validar_documento(archivo)
+        except ArchivoInvalido as exc:
+            errores[campo] = str(exc)
+    if errores:
+        raise ArchivosInvalidos(errores)
+
+    subidos: dict[str, DocumentoPrivado] = {}
+    try:
+        for campo, archivo in archivos.items():
+            subidos[campo] = _enviar_documento(archivo, extensiones[campo], carpeta)
+    except ArchivoInvalido as exc:  # Cloudinary rechazó uno: se atribuye al campo
+        eliminar_documentos(subidos.values())
+        raise ArchivosInvalidos({campo: str(exc)}) from exc
+    except Exception:
+        eliminar_documentos(subidos.values())
+        raise
+    return subidos
+
+
+def eliminar_documento(documento: DocumentoPrivado) -> None:
+    """Borra un documento privado de Cloudinary. Mejor esfuerzo: nunca lanza."""
+    try:
+        _configurar_cloudinary()
+        cloudinary.uploader.destroy(
+            documento.public_id,
+            resource_type=documento.resource_type,
+            type="authenticated",
+            invalidate=True,
+        )
+    except Exception:
+        logger.exception("No se pudo eliminar documento huérfano en Cloudinary: %s", documento.public_id)
+
+
+def eliminar_documentos(documentos) -> None:
+    for documento in list(documentos):
+        eliminar_documento(documento)
+
+
+def eliminar_imagen(imagen: Imagen) -> None:
+    """Borra una imagen pública de Cloudinary. Mejor esfuerzo: nunca lanza."""
+    try:
+        _configurar_cloudinary()
+        cloudinary.uploader.destroy(imagen.public_id, resource_type="image", type="upload", invalidate=True)
+    except Exception:
+        logger.exception("No se pudo eliminar imagen huérfana en Cloudinary: %s", imagen.public_id)
 
 
 def generar_url_firmada(documento: DocumentoPrivado, segundos: int = 300) -> str:
@@ -661,9 +830,9 @@ def enviar_correo_recuperacion(correo: str) -> None:
         raise ErrorServicio("No fue posible procesar la solicitud de recuperación.")
 
 
-def procesar_cancelacion_actividad(actividad_id) -> int:
+def procesar_cancelacion_actividad(actividad_id, por_moderacion: bool = False) -> int:
     """
-    Busca todas las inscripciones confirmadas de una actividad cancelada,
+    Busca todas las inscripciones confirmadas de una actividad cancelada o bloqueada,
     las pasa a estado 'cancelada' y notifica a los usuarios afectados.
     Retorna la cantidad de usuarios notificados.
     """
@@ -676,17 +845,25 @@ def procesar_cancelacion_actividad(actividad_id) -> int:
     contador = 0
 
     for inscripcion in inscripciones_afectadas:
-        # Cambiamos el estado
         inscripcion.estado = Inscripcion.Estado.CANCELADA
         inscripcion.fecha_cancelacion = ahora
         inscripcion.save(update_fields=['estado', 'fecha_cancelacion'])
 
-        # Notificamos al usuario
+        titulo_act = inscripcion.actividad_resumen.titulo
+        if por_moderacion:
+            titulo_notif = "Actividad bloqueada"
+            mensaje_notif = f"Lamentamos informarte que la actividad '{titulo_act}' ha sido suspendida por moderación."
+            tipo_notif = "actividad_bloqueada"
+        else:
+            titulo_notif = "Actividad suspendida"
+            mensaje_notif = f"Lamentamos informarte que la actividad '{titulo_act}' ha sido cancelada por el organizador."
+            tipo_notif = "actividad_cancelada"
+
         crear_notificacion_usuario(
             firebase_uid=inscripcion.usuario.firebase_uid,
-            titulo="Actividad suspendida",
-            mensaje=f"Lamentamos informarte que la actividad '{inscripcion.actividad_resumen.titulo}' ha sido cancelada por el organizador.",
-            tipo="actividad_cancelada",
+            titulo=titulo_notif,
+            mensaje=mensaje_notif,
+            tipo=tipo_notif,
             metadata={
                 "actividad_id": str(actividad_id),
                 "inscripcion_id": str(inscripcion.pk),
@@ -727,3 +904,455 @@ def renovar_sesion_firebase(refresh_token: str) -> dict:
         raise TokenFirebaseInvalido("El refresh token es inválido o ha sido revocado.")
 
     raise ServicioAutenticacionNoDisponible("Error inesperado al renovar la sesión.")
+
+
+def obtener_mensaje_chat(actividad_id, mensaje_id) -> dict | None:
+    """Lee un mensaje de Firestore (actividades/{id}/mensajes/{id}). None si no existe."""
+    try:
+        doc = coleccion_actividad_chat(actividad_id).document(str(mensaje_id)).get()
+    except Exception as exc:
+        logger.exception("No se pudo leer el mensaje %s de la actividad %s", mensaje_id, actividad_id)
+        raise ChatNoDisponible("No fue posible consultar el chat. Intenta nuevamente más tarde.") from exc
+    return doc.to_dict() if doc.exists else None
+
+
+def crear_reporte(
+    reportante: Usuario,
+    tipo: str,
+    elemento_id: str,
+    motivos: list,
+    detalle: str = "",
+    actividad_id=None,
+) -> Reporte:
+    """
+    Crea un reporte en estado 'pendiente'.
+
+    - `reportante` es siempre el usuario autenticado (nunca viene del cuerpo).
+    - `motivos`: lista de TaxonomiaRef ya validados contra la taxonomía 'motivo_reporte'.
+    - `elemento_id` ya viene validado como ObjectId para actividad/usuario;
+      `actividad_id` (ObjectId) es obligatorio para mensaje_chat.
+    - Para mensaje_chat copia el texto desde Firestore en `snapshot_contenido`.
+    """
+    Tipo = ObjetivoReporte.Tipo
+    elemento_id = str(elemento_id)
+    actividad_oid = None
+    snapshot = ""
+
+    if tipo == Tipo.ACTIVIDAD:
+        actividad = Actividad.objects.filter(pk=ObjectId(elemento_id)).first()
+        if actividad is None:
+            raise ElementoReportadoNoEncontrado("La actividad que intentas reportar no existe.")
+        if actividad.creador.usuario_id == reportante.pk:
+            raise AutoReporte("No puedes reportar tu propia actividad.")
+
+    elif tipo == Tipo.USUARIO:
+        objetivo = Usuario.objects.filter(pk=ObjectId(elemento_id)).only("pk").first()
+        if objetivo is None:
+            raise ElementoReportadoNoEncontrado("El usuario que intentas reportar no existe.")
+        if objetivo.pk == reportante.pk:
+            raise AutoReporte("No puedes reportarte a ti mismo.")
+
+    elif tipo == Tipo.MENSAJE_CHAT:
+        actividad_oid = ObjectId(str(actividad_id))
+        if not Actividad.objects.filter(pk=actividad_oid).exists():
+            raise ElementoReportadoNoEncontrado("La actividad del mensaje no existe.")
+        mensaje = obtener_mensaje_chat(actividad_oid, elemento_id)
+        if mensaje is None:
+            raise ElementoReportadoNoEncontrado("El mensaje que intentas reportar no existe.")
+        if mensaje.get("autor_uid") == reportante.firebase_uid:
+            raise AutoReporte("No puedes reportar tus propios mensajes.")
+        snapshot = str(mensaje.get("texto") or "")
+
+    else:
+        raise ErrorServicio("Tipo de reporte no soportado.")
+
+    # Misma fórmula que Reporte.save(): reportante:tipo:elemento
+    huella = f"{reportante.pk}:{tipo}:{elemento_id}"
+    if Reporte.objects.filter(huella=huella).exists():
+        raise ReporteDuplicado("Ya reportaste este contenido")
+
+    reporte = Reporte(
+        reportante=Reportante(usuario_id=reportante.pk, nombre_mostrar=reportante.nombre_mostrar),
+        objetivo=ObjetivoReporte(
+            tipo=tipo,
+            elemento_id=elemento_id,
+            actividad_id=actividad_oid,
+            snapshot_contenido=snapshot,
+        ),
+        motivo=list(motivos),
+        detalle_usuario=detalle or "",
+        estado=Reporte.Estado.PENDIENTE,
+        huella=huella,
+    )
+    try:
+        reporte.save()
+    except (IntegrityError, DuplicateKeyError) as exc:
+        # Carrera: dos peticiones simultáneas pasaron el chequeo previo.
+        raise ReporteDuplicado("Ya reportaste este contenido") from exc
+    except DjangoValidationError as exc:
+        # full_clean() valida la unicidad de `huella` antes de insertar.
+        if hasattr(exc, "error_dict") and "huella" in exc.error_dict:
+            raise ReporteDuplicado("Ya reportaste este contenido") from exc
+        raise
+    return reporte
+
+
+class ReporteNoEncontrado(ErrorServicio):
+    pass
+
+
+class ReporteYaResuelto(ErrorServicio):
+    pass
+
+
+class AccionModeracionInvalida(ErrorServicio):
+    pass
+
+
+class ActividadYaBloqueada(ErrorServicio):
+    pass
+
+
+def bloquear_actividad(actividad_id, admin: Usuario, motivo: str) -> Actividad:
+    """Bloquea una actividad preventivamente, cancela inscripciones activas y deja su chat en solo lectura."""
+    actividad = Actividad.objects.filter(pk=ObjectId(str(actividad_id))).first()
+    if actividad is None:
+        raise ActividadNoDisponible("La actividad no existe.")
+    if actividad.estado == Actividad.Estado.BLOQUEADA:
+        raise ActividadYaBloqueada("La actividad ya se encuentra bloqueada.")
+
+    actividad.estado = Actividad.Estado.BLOQUEADA
+    actividad.moderacion = Moderacion(
+        bloqueado_por_admin_id=admin.pk,
+        motivo=motivo.strip(),
+        fecha_bloqueo=timezone.now(),
+    )
+    actividad.save()
+    sincronizar_sala_chat_actividad(actividad)
+    procesar_cancelacion_actividad(actividad.pk, por_moderacion=True)
+
+    creador = Usuario.objects.filter(pk=actividad.creador.usuario_id).only("firebase_uid").first()
+    if creador:
+        crear_notificacion_usuario(
+            firebase_uid=creador.firebase_uid,
+            titulo="Actividad bloqueada por moderación",
+            mensaje=f"Tu actividad '{actividad.titulo}' fue bloqueada. Motivo: {motivo.strip()}",
+            tipo="actividad_bloqueada",
+            metadata={"actividad_id": str(actividad.pk)},
+        )
+    return actividad
+
+
+def suspender_cuenta(usuario_id, admin: Usuario) -> Usuario:
+    """Desactiva la cuenta (is_active=False), la deshabilita en Firebase Auth y revoca sus refresh tokens."""
+    objetivo = Usuario.objects.filter(pk=ObjectId(str(usuario_id))).first()
+    if objetivo is None:
+        raise ElementoReportadoNoEncontrado("El usuario objetivo no existe.")
+    if objetivo.pk == admin.pk:
+        raise AccionModeracionInvalida("No puedes suspender tu propia cuenta de administrador.")
+    if objetivo.es_admin:
+        raise AccionModeracionInvalida("No se puede suspender a otro administrador desde la API.")
+
+    objetivo.is_active = False
+    objetivo.save(update_fields=["is_active"])
+
+    try:
+        app = _firebase_app()
+        fb_auth.update_user(objetivo.firebase_uid, disabled=True, app=app)
+        fb_auth.revoke_refresh_tokens(objetivo.firebase_uid, app=app)
+    except Exception:
+        logger.exception("Cuenta %s desactivada, pero falló la revocación/deshabilitación en Firebase.", objetivo.pk)
+    return objetivo
+
+
+def resolver_reporte(
+    reporte_id,
+    admin: Usuario,
+    accion: str,
+    estado: str,
+    observacion: str = "",
+) -> Reporte:
+    """Resuelve o descarta un reporte ejecutando la acción preventiva correspondiente."""
+    reporte = Reporte.objects.filter(pk=ObjectId(str(reporte_id))).first()
+    if reporte is None:
+        raise ReporteNoEncontrado("El reporte no existe.")
+
+    if reporte.estado in (Reporte.Estado.RESUELTO, Reporte.Estado.DESCARTADO):
+        raise ReporteYaResuelto("Este reporte ya fue resuelto anteriormente.")
+
+    if estado == Reporte.Estado.DESCARTADO and accion != ResolucionAdmin.Accion.SIN_ACCION:
+        raise AccionModeracionInvalida(
+            "Un reporte descartado solo puede registrarse con la acción 'sin_accion'."
+        )
+
+    tipo_obj = reporte.objetivo.tipo
+    elem_id = reporte.objetivo.elemento_id
+    obs_limpia = (observacion or "").strip()
+
+    if accion == ResolucionAdmin.Accion.CONTENIDO_OCULTADO:
+        if tipo_obj != ObjetivoReporte.Tipo.MENSAJE_CHAT or not reporte.objetivo.actividad_id:
+            raise AccionModeracionInvalida(
+                "La acción 'contenido_ocultado' solo aplica a reportes de mensajes de chat."
+            )
+        exito = moderar_chat(reporte.objetivo.actividad_id, elem_id, admin.pk)
+        if not exito:
+            raise ElementoReportadoNoEncontrado("El mensaje reportado ya no existe en Firestore.")
+
+    elif accion == ResolucionAdmin.Accion.ACTIVIDAD_BLOQUEADA:
+        if tipo_obj != ObjetivoReporte.Tipo.ACTIVIDAD:
+            raise AccionModeracionInvalida(
+                "La acción 'actividad_bloqueada' solo aplica a reportes de actividades."
+            )
+        motivo = obs_limpia or "Bloqueada por revisión de reporte comunitario."
+        try:
+            bloquear_actividad(elem_id, admin, motivo)
+        except ActividadYaBloqueada:
+            pass  # Si ya estaba bloqueada por otro reporte, permitimos cerrar este reporte.
+
+    elif accion == ResolucionAdmin.Accion.CUENTA_SUSPENDIDA:
+        if tipo_obj != ObjetivoReporte.Tipo.USUARIO:
+            raise AccionModeracionInvalida(
+                "La acción 'cuenta_suspendida' solo aplica a reportes de usuarios."
+            )
+        suspender_cuenta(elem_id, admin)
+
+    elif accion == ResolucionAdmin.Accion.ADVERTENCIA:
+        # Si el objetivo es un usuario o una actividad, notificamos al usuario involucrado
+        uid_destino = None
+        if tipo_obj == ObjetivoReporte.Tipo.USUARIO:
+            u = Usuario.objects.filter(pk=ObjectId(elem_id)).only("firebase_uid").first()
+            uid_destino = u.firebase_uid if u else None
+        elif tipo_obj == ObjetivoReporte.Tipo.ACTIVIDAD:
+            act = Actividad.objects.filter(pk=ObjectId(elem_id)).first()
+            if act:
+                u = Usuario.objects.filter(pk=act.creador.usuario_id).only("firebase_uid").first()
+                uid_destino = u.firebase_uid if u else None
+        if uid_destino:
+            crear_notificacion_usuario(
+                firebase_uid=uid_destino,
+                titulo="Advertencia de moderación",
+                mensaje=obs_limpia or "Recibiste una advertencia por incumplimiento de normas comunitarias.",
+                tipo="advertencia_moderacion",
+                metadata={"reporte_id": str(reporte.pk)},
+            )
+
+    reporte.estado = estado
+    reporte.resolucion_admin = ResolucionAdmin(
+        admin_id=admin.pk,
+        accion_tomada=accion,
+        observacion=obs_limpia,
+        fecha_resolucion=timezone.now(),
+    )
+    reporte.save()
+    return reporte
+
+
+class TaxonomiaDuplicada(ErrorServicio):
+    """Ya existe una taxonomía con el mismo tipo y slug (-> 409)."""
+
+
+class OrganizacionInvalida(ErrorServicio):
+    """El usuario no es una organización o no tiene solicitud de verificación (-> 400)."""
+
+
+def desactivar_usuario_admin(usuario_id, admin: Usuario, motivo: str) -> Usuario:
+    """Desactiva una cuenta (is_active=False), la deshabilita en Firebase y revoca tokens."""
+    objetivo = suspender_cuenta(usuario_id, admin)
+    crear_notificacion_usuario(
+        firebase_uid=objetivo.firebase_uid,
+        titulo="Cuenta desactivada",
+        mensaje=f"Tu cuenta fue desactivada por administración. Motivo: {motivo.strip()}",
+        tipo="cuenta_desactivada",
+        metadata={"admin_id": str(admin.pk)},
+    )
+    return objetivo
+
+
+def reactivar_usuario_admin(usuario_id, admin: Usuario) -> Usuario:
+    """Reactiva una cuenta desactivada en MongoDB y la habilita en Firebase Auth."""
+    objetivo = Usuario.objects.filter(pk=ObjectId(str(usuario_id))).first()
+    if objetivo is None:
+        raise ElementoReportadoNoEncontrado("El usuario no existe.")
+
+    objetivo.is_active = True
+    objetivo.save(update_fields=["is_active"])
+
+    try:
+        fb_auth.update_user(objetivo.firebase_uid, disabled=False, app=_firebase_app())
+    except Exception:
+        logger.exception("Cuenta %s reactivada en BD, pero falló update_user(disabled=False) en Firebase.", objetivo.pk)
+
+    crear_notificacion_usuario(
+        firebase_uid=objetivo.firebase_uid,
+        titulo="Cuenta reactivada",
+        mensaje="Tu cuenta fue reactivada por administración. Ya puedes iniciar sesión nuevamente.",
+        tipo="cuenta_reactivada",
+        metadata={"admin_id": str(admin.pk)},
+    )
+    return objetivo
+
+
+def crear_taxonomia_admin(admin: Usuario, tipo: str, nombre: str, descripcion: str = "", activa: bool = True) -> Taxonomia:
+    """Crea una taxonomía validando unicidad (tipo + slug) y registrando auditoría."""
+    from .models import Auditoria
+
+    nombre_limpio = " ".join(str(nombre).split()).strip()
+    slug_generado = slugify(nombre_limpio)
+    if not slug_generado:
+        raise ErrorServicio("El nombre no genera un slug válido.")
+
+    if Taxonomia.objects.filter(tipo=tipo, slug=slug_generado).exists():
+        raise TaxonomiaDuplicada("Ya existe una taxonomía con ese nombre en este tipo.")
+
+    tax = Taxonomia(
+        tipo=tipo,
+        nombre=nombre_limpio,
+        slug=slug_generado,
+        descripcion=(descripcion or "").strip(),
+        activa=bool(activa),
+        auditoria=Auditoria(creado_por=admin.pk),
+    )
+    try:
+        tax.save()
+    except (IntegrityError, DuplicateKeyError) as exc:
+        raise TaxonomiaDuplicada("Ya existe una taxonomía con ese nombre en este tipo.") from exc
+    except DjangoValidationError as exc:
+        if hasattr(exc, "error_dict") and ("slug" in exc.error_dict or "__all__" in exc.error_dict):
+            raise TaxonomiaDuplicada("Ya existe una taxonomía con ese nombre en este tipo.") from exc
+        raise
+    return tax
+
+
+def actualizar_taxonomia_admin(taxonomia_id, datos: dict) -> Taxonomia:
+    """Actualiza nombre, descripción o estado activo de una taxonomía respetando (tipo + slug)."""
+    tax = Taxonomia.objects.filter(pk=ObjectId(str(taxonomia_id))).first()
+    if tax is None:
+        raise ElementoReportadoNoEncontrado("La taxonomía no existe.")
+
+    if "nombre" in datos:
+        nombre_limpio = " ".join(str(datos["nombre"]).split()).strip()
+        nuevo_slug = slugify(nombre_limpio)
+        if not nuevo_slug:
+            raise ErrorServicio("El nombre no genera un slug válido.")
+        if Taxonomia.objects.filter(tipo=tax.tipo, slug=nuevo_slug).exclude(pk=tax.pk).exists():
+            raise TaxonomiaDuplicada("Ya existe otra taxonomía con ese nombre en este tipo.")
+        tax.nombre = nombre_limpio
+        tax.slug = nuevo_slug
+
+    if "descripcion" in datos:
+        tax.descripcion = (datos["descripcion"] or "").strip()
+
+    if "activa" in datos:
+        tax.activa = bool(datos["activa"])
+
+    try:
+        tax.save()
+    except (IntegrityError, DuplicateKeyError) as exc:
+        raise TaxonomiaDuplicada("Ya existe otra taxonomía con ese nombre en este tipo.") from exc
+    return tax
+
+
+def _obtener_organizacion_o_error(usuario_id) -> Usuario:
+    org = Usuario.objects.filter(pk=ObjectId(str(usuario_id))).first()
+    if org is None:
+        raise ElementoReportadoNoEncontrado("Organización no encontrada.")
+    if org.tipo_cuenta not in (Usuario.TipoCuenta.EMPRESA, Usuario.TipoCuenta.INSTITUCION):
+        raise OrganizacionInvalida("La cuenta indicada no corresponde a una organización.")
+    return org
+
+
+_DOCS_OBLIGATORIOS_ORG = ("erut", "documento_representacion", "cedula_anverso", "cedula_reverso")
+
+
+def aprobar_organizacion(usuario_id, admin: Usuario, observacion: str = "") -> Usuario:
+    """Aprueba la verificación de una organización y la promueve a rol publicador."""
+    from .models import VerificacionPublicador
+
+    org = _obtener_organizacion_o_error(usuario_id)
+    if not org.verificacion_publicador or not org.verificacion_publicador.documentos:
+        raise OrganizacionInvalida("La organización no ha enviado documentos de verificación.")
+    if org.verificacion_publicador.estado == VerificacionPublicador.Estado.APROBADA:
+        raise OrganizacionInvalida("La organización ya se encuentra aprobada.")
+    if not org.datos_entidad or not org.datos_entidad.rut:
+        raise OrganizacionInvalida("La organización no tiene un RUT válido registrado.")
+
+    docs = org.verificacion_publicador.documentos
+    faltantes = [c for c in _DOCS_OBLIGATORIOS_ORG if not getattr(docs, c, None)]
+    if faltantes:
+        raise OrganizacionInvalida(f"Faltan documentos obligatorios para aprobar: {', '.join(faltantes)}.")
+
+    org.verificacion_publicador.estado = VerificacionPublicador.Estado.APROBADA
+    org.verificacion_publicador.revision_admin = RevisionAdmin(
+        admin_id=admin.pk,
+        fecha=timezone.now(),
+        observacion=(observacion or "").strip(),
+    )
+    org.rol = Usuario.Rol.PUBLICADOR
+    org.save()
+
+    crear_notificacion_usuario(
+        firebase_uid=org.firebase_uid,
+        titulo="Organización aprobada",
+        mensaje="Tu solicitud de verificación fue aprobada. Ya puedes publicar actividades.",
+        tipo="organizacion_aprobada",
+        metadata={"usuario_id": str(org.pk)},
+    )
+    return org
+
+
+def rechazar_organizacion(usuario_id, admin: Usuario, motivo: str) -> Usuario:
+    """Rechaza la verificación de una organización registrando el motivo obligatorio."""
+    from .models import VerificacionPublicador
+
+    org = _obtener_organizacion_o_error(usuario_id)
+    if not org.verificacion_publicador:
+        raise OrganizacionInvalida("La organización no ha enviado documentos de verificación.")
+    if org.verificacion_publicador.estado == VerificacionPublicador.Estado.APROBADA:
+        raise OrganizacionInvalida("La organización ya está aprobada; debes revocar su permiso primero.")
+
+    motivo_limpio = motivo.strip()
+    org.verificacion_publicador.estado = VerificacionPublicador.Estado.RECHAZADA
+    org.verificacion_publicador.revision_admin = RevisionAdmin(
+        admin_id=admin.pk,
+        fecha=timezone.now(),
+        observacion=motivo_limpio,
+    )
+    if org.rol == Usuario.Rol.PUBLICADOR:
+        org.rol = Usuario.Rol.CLIENTE
+    org.save()
+
+    crear_notificacion_usuario(
+        firebase_uid=org.firebase_uid,
+        titulo="Verificación rechazada",
+        mensaje=f"Tu solicitud de verificación fue rechazada. Motivo: {motivo_limpio}",
+        tipo="organizacion_rechazada",
+        metadata={"usuario_id": str(org.pk)},
+    )
+    return org
+
+
+def revocar_organizacion(usuario_id, admin: Usuario, motivo: str = "") -> Usuario:
+    """Revoca el permiso de publicador de una organización devolviendo su rol a cliente."""
+    from .models import VerificacionPublicador
+
+    org = _obtener_organizacion_o_error(usuario_id)
+    motivo_limpio = (motivo or "").strip()
+
+    org.rol = Usuario.Rol.CLIENTE
+    if org.verificacion_publicador:
+        org.verificacion_publicador.estado = VerificacionPublicador.Estado.RECHAZADA
+        org.verificacion_publicador.revision_admin = RevisionAdmin(
+            admin_id=admin.pk,
+            fecha=timezone.now(),
+            observacion=motivo_limpio or "Permiso de publicador revocado por administración.",
+        )
+    org.save()
+
+    crear_notificacion_usuario(
+        firebase_uid=org.firebase_uid,
+        titulo="Permiso de publicador revocado",
+        mensaje=motivo_limpio or "Tu autorización para publicar actividades fue revocada por administración.",
+        tipo="organizacion_revocada",
+        metadata={"usuario_id": str(org.pk)},
+    )
+    return org

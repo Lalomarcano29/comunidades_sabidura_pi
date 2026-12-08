@@ -280,6 +280,7 @@ class ResolucionAdmin(EmbeddedModel):
 
     admin_id = ObjectIdField()
     accion_tomada = models.CharField(max_length=20, choices=Accion.choices)
+    observacion = models.TextField(blank=True, default="")
     fecha_resolucion = models.DateTimeField(default=timezone.now)
 
 

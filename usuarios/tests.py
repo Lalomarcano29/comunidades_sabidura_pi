@@ -1,3 +1,4 @@
+import io
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
@@ -5,11 +6,14 @@ import os
 import unittest
 from unittest.mock import patch, MagicMock
 import time
-from django.test import TransactionTestCase, override_settings
+import cloudinary.exceptions
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from django.core.cache import cache
 from rest_framework import status
+from PIL import Image
 from rest_framework.test import APIClient
 
 from usuarios.authentication import IdentidadFirebase
@@ -21,6 +25,7 @@ from usuarios.models import (
     Cupos,
     DatosEntidad,
     DatosPersona,
+    DocumentoPrivado,
     Horario,
     Inscripcion,
     TaxonomiaRef,
@@ -28,14 +33,22 @@ from usuarios.models import (
     Taxonomia,
     Ubicacion,
     PuntoGeoJSON,
+    Reporte,
 )
 from usuarios.services import (
+    ArchivoInvalido,
+    ArchivosInvalidos,
+    ErrorAlmacenamiento,
     InscripcionNoEncontrada,
     SinCupos,
     _obtener_db_nativa,
     cancelar_inscripcion,
     crear_indices_nativos,
+    eliminar_documento,
     inscribir,
+    subir_documento,
+    subir_documentos,
+    subir_imagen,
 )
 
 
@@ -244,7 +257,7 @@ class CuposConcurrencyTestCase(TransactionTestCase):
 
 
 class PermisosInscripcionTestCase(TransactionTestCase):
-    """Pruebas de permisos para inscripción en actividades (HU-021)."""
+    """Pruebas de permisos para inscripción en actividades"""
 
     def setUp(self):
         _obtener_db_nativa.cache_clear()
@@ -316,7 +329,7 @@ class PermisosInscripcionTestCase(TransactionTestCase):
 
 
 class RegistroUsuarioTestCase(TransactionTestCase):
-    """Pruebas de registro de usuarios, rollback en Firebase y reglas de seguridad (HU-001 / HU-039)."""
+    """Pruebas de registro de usuarios, rollback en Firebase y reglas de seguridad"""
 
     def setUp(self):
         _obtener_db_nativa.cache_clear()
@@ -526,8 +539,17 @@ class RegistroUsuarioTestCase(TransactionTestCase):
         )
 
 
+def _contiene_clave(obj, claves) -> bool:
+    """True si alguna clave de `claves` aparece en cualquier nivel de un JSON (dicts/listas)."""
+    if isinstance(obj, dict):
+        return any(k in claves or _contiene_clave(v, claves) for k, v in obj.items())
+    if isinstance(obj, (list, tuple)):
+        return any(_contiene_clave(v, claves) for v in obj)
+    return False
+
+
 class CatalogoFiltrosTestCase(TransactionTestCase):
-    """Pruebas para el catálogo de actividades, filtros por comuna y privacidad (HU-007, HU-018)."""
+    """Pruebas para el catálogo de actividades, filtros por comuna y privacidad"""
 
     def setUp(self):
         _obtener_db_nativa.cache_clear()
@@ -562,7 +584,7 @@ class CatalogoFiltrosTestCase(TransactionTestCase):
     def test_catalogo_filtro_comuna_y_privacidad_coordenadas(self):
         """
         Verifica que la comuna se guarde normalizada, el filtro responda a mayúsculas/minúsculas,
-        y que el catálogo oculte la dirección exacta (HU-018).
+        y que el catálogo muestre comuna y dirección pero nunca coordenadas.
         """
         self.client.force_authenticate(user=self.publicador)
 
@@ -600,6 +622,7 @@ class CatalogoFiltrosTestCase(TransactionTestCase):
         comuna_guardada = resp_crear.data["ubicacion"]["comuna"]
         print(f"-> ¡Éxito! Guardado en base de datos como: '{comuna_guardada}'")
         self.assertEqual(comuna_guardada, "puente alto")
+        self.assertNotIn("geo_exacta", resp_crear.data["ubicacion"], "La respuesta de creación filtró coordenadas.")
 
         # 2. Filtrar catálogo con otra variación de la misma comuna (mayúsculas)
         comuna_busqueda_cruda = "PUENTE ALTO "
@@ -613,12 +636,12 @@ class CatalogoFiltrosTestCase(TransactionTestCase):
         actividad_devuelta = resp_filtro.data[0]
         self.assertEqual(actividad_devuelta["titulo"], "Taller de Prueba")
 
-        # 3. Verificar privacidad (HU-018): ocultar geo_exacta y direccion_privada en el catálogo
+        # 3. Verificar privacidad: el catálogo muestra comuna y dirección, nunca coordenadas
         ubicacion_devuelta = actividad_devuelta["ubicacion"]
-        self.assertIn("comuna", ubicacion_devuelta)
-        self.assertNotIn("geo_exacta", ubicacion_devuelta, "Las coordenadas se filtraron al público.")
-        self.assertNotIn("direccion_privada", ubicacion_devuelta, "La dirección privada se filtró al público.")
-        print(f"\n3. Privacidad verificada: Al catálogo público solo llegó '{ubicacion_devuelta['comuna']}', sin coordenadas ni dirección.")
+        self.assertEqual(ubicacion_devuelta["comuna"], "puente alto")
+        self.assertEqual(ubicacion_devuelta["direccion_privada"], "Calle Falsa 123")
+        self.assertNotIn("geo_exacta", ubicacion_devuelta, "Las coordenadas se filtraron al catálogo.")
+        print(f"\n3. Privacidad verificada: el catálogo devolvió '{ubicacion_devuelta['comuna']}' y su dirección, sin coordenadas.")
 
         # 4. Probar descarte con una comuna diferente
         comuna_descarte = "SANTIAGO"
@@ -628,6 +651,81 @@ class CatalogoFiltrosTestCase(TransactionTestCase):
         self.assertEqual(len(resp_vacio.data), 0, "No debe traer actividades de otras comunas.")
         print(f"-> Actividades devueltas: {len(resp_vacio.data)} (Descarte correcto)")
         print("--- FIN PRUEBA DE COMUNAS ---\n")
+
+    def _crear_actividad_directa(self, titulo, modalidad, ubicacion):
+        ahora = timezone.now()
+        return Actividad.objects.create(
+            titulo=titulo,
+            descripcion="Prueba de privacidad de ubicación",
+            modalidad=modalidad,
+            estado=Actividad.Estado.PUBLICADA,
+            horario=Horario(inicio=ahora + timedelta(days=1), fin=ahora + timedelta(days=1, hours=2)),
+            ubicacion=ubicacion,
+            cupos=Cupos(total=10, disponible=10),
+            costo=Costo(monto=0),
+            clasificacion=Clasificacion(
+                categoria=TaxonomiaRef(taxonomia_id="000000000000000000000001", nombre="Cat"),
+                nivel_esfuerzo=TaxonomiaRef(taxonomia_id="000000000000000000000002", nombre="Esf"),
+            ),
+            creador=Creador(
+                usuario_id=self.publicador.pk, nombre_mostrar="Publicador Test", tipo_cuenta="persona"
+            ),
+        )
+
+    def test_ninguna_respuesta_expone_coordenadas_y_la_ficha_muestra_direccion(self):
+        """Ficha, catálogo y cercanas devuelven comuna y dirección, jamás coordenadas."""
+        crear_indices_nativos()
+        presencial = self._crear_actividad_directa(
+            "Taller de carpintería QA",
+            Actividad.Modalidad.PRESENCIAL,
+            Ubicacion(
+                comuna="Santiago",
+                direccion_privada="Av. Prueba 123",
+                geo_exacta=PuntoGeoJSON(coordinates=[-70.6506, -33.4372]),
+            ),
+        )
+        online = self._crear_actividad_directa("Taller online QA", Actividad.Modalidad.ONLINE, None)
+
+        otro = Usuario.objects.create(
+            firebase_uid="uid_otro_priv",
+            correo="otro@ejemplo.com",
+            tipo_cuenta="persona",
+            nombre_mostrar="Otra Persona",
+            datos_persona=DatosPersona(nombres="Ana", apellidos="Soto", fecha_nacimiento=date(1992, 5, 5)),
+        )
+
+        url_lista = reverse("actividades-list-create")
+        url_ficha = reverse("actividades-detalle", args=[str(presencial.pk)])
+        url_ficha_online = reverse("actividades-detalle", args=[str(online.pk)])
+        url_cercanas = reverse("actividades-cercanas")
+        payload_cercanas = {"latitud": -33.4489, "longitud": -70.6693, "radio_km": 10}
+
+        # El creador y un usuario cualquiera deben ver exactamente lo mismo
+        for usuario in (self.publicador, otro):
+            self.client.force_authenticate(user=usuario)
+            resp_lista = self.client.get(url_lista)
+            resp_ficha = self.client.get(url_ficha)
+            resp_online = self.client.get(url_ficha_online)
+            resp_cercanas = self.client.post(url_cercanas, payload_cercanas, format="json")
+
+            for resp in (resp_lista, resp_ficha, resp_online, resp_cercanas):
+                self.assertEqual(resp.status_code, status.HTTP_200_OK)
+                self.assertFalse(
+                    _contiene_clave(resp.json(), {"geo_exacta", "coordinates"}),
+                    "Una respuesta de la API contiene coordenadas exactas.",
+                )
+
+            # La ficha muestra exactamente comuna y dirección (ni más ni menos)
+            self.assertEqual(
+                resp_ficha.json()["ubicacion"],
+                {"comuna": "Santiago", "direccion_privada": "Av. Prueba 123"},
+            )
+            self.assertIsNone(resp_online.json()["ubicacion"])
+
+            en_lista = next(a for a in resp_lista.json() if a["titulo"] == "Taller de carpintería QA")
+            self.assertEqual(en_lista["ubicacion"], resp_ficha.json()["ubicacion"])
+            en_cercanas = next(a for a in resp_cercanas.json() if a["titulo"] == "Taller de carpintería QA")
+            self.assertEqual(en_cercanas["ubicacion"], resp_ficha.json()["ubicacion"])
 
 
 class RecuperarPasswordTestCase(TransactionTestCase):
@@ -744,7 +842,7 @@ class RecuperarPasswordTestCase(TransactionTestCase):
 
 
 class MisInscripcionesTestCase(TransactionTestCase):
-    """Pruebas para GET /api/inscripciones/mias/ (HU-023)."""
+    """Pruebas para GET /api/inscripciones/mias/."""
 
     def setUp(self):
         _obtener_db_nativa.cache_clear()
@@ -921,7 +1019,7 @@ class ActividadesCercanasTestCase(TransactionTestCase):
         )
 
     def test_geonear_filtra_radio_y_oculta_coordenadas(self):
-        """Verifica que $geoNear filtre por radio, calcule distancia y omita geo_exacta."""
+        """Verifica que $geoNear filtre por radio, calcule distancia y omita geo_exacta (comuna y dirección sí se devuelven)."""
         
         # Búsqueda desde el centro de Santiago con radio de 15 km
         payload = {
@@ -946,7 +1044,8 @@ class ActividadesCercanasTestCase(TransactionTestCase):
         # 3. Validar privacidad (Cache-Control y ocultamiento de geo_exacta)
         self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
         self.assertNotIn("geo_exacta", actividad_devuelta["ubicacion"])
-        self.assertNotIn("direccion_privada", actividad_devuelta["ubicacion"])
+        self.assertEqual(actividad_devuelta["ubicacion"]["direccion_privada"], "Calle Falsa 123")
+        self.assertFalse(_contiene_clave(resp.json(), {"geo_exacta", "coordinates"}))
 
     def test_geonear_ordena_por_proximidad(self):
         """Si el radio es lo suficientemente grande, la más cercana aparece primero."""
@@ -963,3 +1062,756 @@ class ActividadesCercanasTestCase(TransactionTestCase):
         self.assertEqual(resp.data[0]["titulo"], "Taller Providencia")
         self.assertEqual(resp.data[1]["titulo"], "Taller Lejano")
         self.assertTrue(resp.data[0]["distancia_aprox_km"] < resp.data[1]["distancia_aprox_km"])
+
+
+# SUBIDA DE ARCHIVOS (Cloudinary)
+def _imagen_bytes(formato="JPEG") -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), "red").save(buf, formato)
+    return buf.getvalue()
+
+
+def _archivo_subido(nombre, contenido, tipo):
+    return SimpleUploadedFile(nombre, contenido, content_type=tipo)
+
+
+class ValidacionContenidoRealTestCase(SimpleTestCase):
+    """El contenido real manda, no la extensión ni el Content-Type."""
+
+    @patch("usuarios.services.cloudinary.uploader.upload")
+    def test_texto_con_extension_jpg_se_rechaza_sin_llamar_a_cloudinary(self, mock_upload):
+        with self.assertRaises(ArchivoInvalido):
+            subir_imagen(_archivo_subido("foto.jpg", b"esto es texto", "image/jpeg"))
+        mock_upload.assert_not_called()
+
+    @patch("usuarios.services.cloudinary.uploader.upload")
+    def test_extension_no_coincide_con_contenido(self, mock_upload):
+        with self.assertRaises(ArchivoInvalido):
+            subir_imagen(_archivo_subido("foto.jpg", _imagen_bytes("PNG"), "image/jpeg"))
+        mock_upload.assert_not_called()
+
+    @patch("usuarios.services.cloudinary.uploader.upload")
+    def test_imagen_truncada_se_rechaza(self, mock_upload):
+        with self.assertRaises(ArchivoInvalido):
+            subir_imagen(_archivo_subido("foto.jpg", _imagen_bytes()[:60], "image/jpeg"))
+        mock_upload.assert_not_called()
+
+    @patch("usuarios.services.cloudinary.uploader.upload", return_value={"public_id": "perfiles/x"})
+    def test_imagen_valida_pasa(self, mock_upload):
+        self.assertEqual(subir_imagen(_archivo_subido("foto.jpg", _imagen_bytes(), "image/jpeg")).public_id, "perfiles/x")
+
+    @patch("usuarios.services.cloudinary.uploader.upload")
+    def test_texto_como_pdf_se_rechaza(self, mock_upload):
+        with self.assertRaises(ArchivoInvalido):
+            subir_documento(_archivo_subido("doc.pdf", b"no soy pdf", "application/pdf"))
+        mock_upload.assert_not_called()
+
+
+class ErroresCloudinaryTestCase(SimpleTestCase):
+    @patch("usuarios.services.cloudinary.uploader.upload", side_effect=cloudinary.exceptions.BadRequest("Invalid image file"))
+    def test_bad_request_de_cloudinary_es_archivo_invalido(self, _):
+        with self.assertRaises(ArchivoInvalido):
+            subir_imagen(_archivo_subido("foto.jpg", _imagen_bytes(), "image/jpeg"))
+
+    @patch("usuarios.services.cloudinary.uploader.upload", side_effect=cloudinary.exceptions.AuthorizationRequired("key"))
+    def test_error_de_credenciales_es_error_de_almacenamiento(self, _):
+        with self.assertRaises(ErrorAlmacenamiento):
+            subir_imagen(_archivo_subido("foto.jpg", _imagen_bytes(), "image/jpeg"))
+
+    @patch("usuarios.services.cloudinary.uploader.upload", side_effect=ConnectionError("sin red"))
+    def test_error_de_red_es_error_de_almacenamiento(self, _):
+        with self.assertRaises(ErrorAlmacenamiento):
+            subir_imagen(_archivo_subido("foto.jpg", _imagen_bytes(), "image/jpeg"))
+
+
+
+class SubidaDocumentosTodoONadaTestCase(SimpleTestCase):
+    """Un lote de documentos se sube completo o no se deja nada en Cloudinary."""
+
+    def _lote(self, **extra):
+        lote = {
+            "cedula_anverso": _archivo_subido("a.jpg", _imagen_bytes(), "image/jpeg"),
+            "cedula_reverso": _archivo_subido("b.jpg", _imagen_bytes(), "image/jpeg"),
+        }
+        lote.update(extra)
+        return lote
+
+    @patch("usuarios.services.cloudinary.uploader.destroy")
+    @patch("usuarios.services.cloudinary.uploader.upload")
+    def test_un_documento_invalido_no_sube_ninguno_y_reporta_por_campo(self, mock_upload, mock_destroy):
+        lote = self._lote(cedula_reverso=_archivo_subido("b.jpg", b"texto", "image/jpeg"))
+        with self.assertRaises(ArchivosInvalidos) as ctx:
+            subir_documentos(lote)
+        self.assertEqual(list(ctx.exception.errores), ["cedula_reverso"])
+        mock_upload.assert_not_called()
+        mock_destroy.assert_not_called()
+
+    @patch("usuarios.services.cloudinary.uploader.destroy")
+    @patch("usuarios.services.cloudinary.uploader.upload")
+    def test_se_reportan_todos_los_campos_invalidos_juntos(self, mock_upload, _):
+        lote = {
+            "erut": _archivo_subido("a.jpg", b"x", "image/jpeg"),
+            "cedula_anverso": _archivo_subido("b.pdf", b"y", "application/pdf"),
+        }
+        with self.assertRaises(ArchivosInvalidos) as ctx:
+            subir_documentos(lote)
+        self.assertEqual(set(ctx.exception.errores), {"erut", "cedula_anverso"})
+        mock_upload.assert_not_called()
+
+    @patch("usuarios.services.cloudinary.uploader.destroy")
+    @patch(
+        "usuarios.services.cloudinary.uploader.upload",
+        side_effect=[{"public_id": "verificaciones/1", "format": "jpg"}, ConnectionError("sin red")],
+    )
+    def test_si_falla_el_segundo_se_borra_el_primero(self, _, mock_destroy):
+        with self.assertRaises(ErrorAlmacenamiento):
+            subir_documentos(self._lote())
+        mock_destroy.assert_called_once()
+        self.assertEqual(mock_destroy.call_args.args[0], "verificaciones/1")
+        self.assertEqual(mock_destroy.call_args.kwargs["type"], "authenticated")
+
+    @patch("usuarios.services.cloudinary.uploader.destroy")
+    @patch(
+        "usuarios.services.cloudinary.uploader.upload",
+        side_effect=[
+            {"public_id": "verificaciones/1", "format": "jpg"},
+            cloudinary.exceptions.BadRequest("Invalid image file"),
+        ],
+    )
+    def test_si_cloudinary_rechaza_el_segundo_se_borra_el_primero_y_es_400(self, _, mock_destroy):
+        with self.assertRaises(ArchivosInvalidos) as ctx:
+            subir_documentos(self._lote())
+        self.assertEqual(list(ctx.exception.errores), ["cedula_reverso"])
+        mock_destroy.assert_called_once()
+
+    @patch("usuarios.services.cloudinary.uploader.upload", return_value={"public_id": "v/1", "format": "jpg"})
+    def test_lote_valido_devuelve_todos(self, _):
+        subidos = subir_documentos(self._lote())
+        self.assertEqual(set(subidos), {"cedula_anverso", "cedula_reverso"})
+
+    @patch("usuarios.services.cloudinary.uploader.destroy", side_effect=RuntimeError("caído"))
+    def test_eliminar_documento_nunca_lanza(self, _):
+        eliminar_documento(DocumentoPrivado(public_id="v/1", resource_type="image", formato="jpg"))
+
+
+class ReportesTestCase(TransactionTestCase):
+    """POST /api/reportes/: los tres tipos de contenido, duplicado (409) y snapshot del mensaje."""
+
+    URL = "/api/reportes/"
+
+    def _usuario(self, n):
+        return Usuario.objects.create(
+            firebase_uid=f"uid_rep_{n}_{uuid.uuid4().hex[:6]}",
+            correo=f"rep{n}@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            nombre_mostrar=f"Usuario {n}",
+            datos_persona=DatosPersona(
+                nombres="Ana", apellidos="Perez", fecha_nacimiento=date(1990, 1, 1)
+            ),
+        )
+
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Reporte.objects.all().delete()
+        Actividad.objects.all().delete()
+        Usuario.objects.all().delete()
+        Taxonomia.objects.all().delete()
+
+        self.reportante = self._usuario(1)
+        self.otro = self._usuario(2)
+        self.motivo = Taxonomia.objects.create(
+            tipo=Taxonomia.Tipo.MOTIVO_REPORTE, nombre="Spam"
+        )
+        self.actividad = Actividad.objects.create(
+            titulo="Taller",
+            descripcion="Desc",
+            modalidad=Actividad.Modalidad.ONLINE,
+            estado=Actividad.Estado.PUBLICADA,
+            clasificacion=Clasificacion(
+                categoria=TaxonomiaRef(taxonomia_id="000000000000000000000001", nombre="Edu"),
+                nivel_esfuerzo=TaxonomiaRef(taxonomia_id="000000000000000000000002", nombre="Bajo"),
+            ),
+            horario=Horario(
+                inicio=timezone.now() + timedelta(days=1),
+                fin=timezone.now() + timedelta(days=1, hours=2),
+            ),
+            cupos=Cupos(total=5, disponible=5),
+            creador=Creador(
+                usuario_id=self.otro.pk, nombre_mostrar="Usuario 2", tipo_cuenta="persona"
+            ),
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.reportante)
+
+    def _cuerpo(self, **extra):
+        base = {
+            "tipo": "actividad",
+            "elemento_id": str(self.actividad.pk),
+            "motivos": [str(self.motivo.pk)],
+        }
+        base.update(extra)
+        return base
+
+    def _cuerpo_mensaje(self):
+        return self._cuerpo(
+            tipo="mensaje_chat",
+            elemento_id="msgABC123",
+            actividad_id=str(self.actividad.pk),
+        )
+
+    def test_reportar_actividad(self):
+        r = self.client.post(self.URL, self._cuerpo(), format="json")
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r.data["estado"], "pendiente")
+        self.assertEqual(Reporte.objects.get(pk=r.data["id"]).reportante.usuario_id, self.reportante.pk)
+
+    def test_reportar_usuario(self):
+        r = self.client.post(
+            self.URL, self._cuerpo(tipo="usuario", elemento_id=str(self.otro.pk)), format="json"
+        )
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(r.data["estado"], "pendiente")
+
+    def test_reportar_mensaje_chat_copia_el_texto(self):
+        mensaje = {"autor_uid": "uid_ajeno", "texto": "mensaje ofensivo"}
+        with patch("usuarios.services.obtener_mensaje_chat", return_value=mensaje):
+            r = self.client.post(self.URL, self._cuerpo_mensaje(), format="json")
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+        rep = Reporte.objects.get(pk=r.data["id"])
+        self.assertEqual(rep.objetivo.snapshot_contenido, "mensaje ofensivo")
+        self.assertEqual(rep.objetivo.actividad_id, self.actividad.pk)
+
+    def test_duplicado_da_409(self):
+        self.assertEqual(
+            self.client.post(self.URL, self._cuerpo(), format="json").status_code,
+            status.HTTP_201_CREATED,
+        )
+        r = self.client.post(self.URL, self._cuerpo(), format="json")
+        self.assertEqual(r.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(r.data["detail"], "Ya reportaste este contenido")
+        self.assertEqual(Reporte.objects.count(), 1)
+
+
+class AdminModeracionTestCase(TransactionTestCase):
+    """Pruebas completas para HU-030: revisión de reportes y bloqueo preventivo."""
+
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Reporte.objects.all().delete()
+        Actividad.objects.all().delete()
+        Usuario.objects.all().delete()
+        Taxonomia.objects.all().delete()
+
+        self.client = APIClient()
+        fecha_nac = date(1990, 1, 1)
+
+        self.admin = Usuario.objects.create(
+            firebase_uid="uid_admin_hu030",
+            correo="admin@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            rol=Usuario.Rol.ADMIN,
+            nombre_mostrar="Admin Principal",
+            datos_persona=DatosPersona(nombres="Admin", apellidos="Uno", fecha_nacimiento=fecha_nac),
+        )
+        self.normal = Usuario.objects.create(
+            firebase_uid="uid_normal_hu030",
+            correo="normal@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            rol=Usuario.Rol.CLIENTE,
+            nombre_mostrar="Usuario Normal",
+            datos_persona=DatosPersona(nombres="Juan", apellidos="Normal", fecha_nacimiento=fecha_nac),
+        )
+        self.infractor = Usuario.objects.create(
+            firebase_uid="uid_infractor_hu030",
+            correo="infractor@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            rol=Usuario.Rol.CLIENTE,
+            nombre_mostrar="Usuario Infractor",
+            datos_persona=DatosPersona(nombres="Pedro", apellidos="Infractor", fecha_nacimiento=fecha_nac),
+        )
+        self.motivo = Taxonomia.objects.create(tipo=Taxonomia.Tipo.MOTIVO_REPORTE, nombre="Contenido ofensivo")
+        self.actividad = Actividad.objects.create(
+            titulo="Taller Reportado",
+            descripcion="Desc",
+            modalidad=Actividad.Modalidad.ONLINE,
+            estado=Actividad.Estado.PUBLICADA,
+            clasificacion=Clasificacion(
+                categoria=TaxonomiaRef(taxonomia_id="000000000000000000000001", nombre="Edu"),
+                nivel_esfuerzo=TaxonomiaRef(taxonomia_id="000000000000000000000002", nombre="Bajo"),
+            ),
+            horario=Horario(
+                inicio=timezone.now() + timedelta(days=2),
+                fin=timezone.now() + timedelta(days=2, hours=2),
+            ),
+            cupos=Cupos(total=10, disponible=10),
+            creador=Creador(usuario_id=self.infractor.pk, nombre_mostrar="Usuario Infractor", tipo_cuenta="persona"),
+        )
+
+    def _crear_reporte(self, tipo, elemento_id, actividad_id=None, snapshot=""):
+        from usuarios.models import ObjetivoReporte, Reportante
+        return Reporte.objects.create(
+            reportante=Reportante(usuario_id=self.normal.pk, nombre_mostrar=self.normal.nombre_mostrar),
+            objetivo=ObjetivoReporte(
+                tipo=tipo,
+                elemento_id=str(elemento_id),
+                actividad_id=actividad_id,
+                snapshot_contenido=snapshot,
+            ),
+            motivo=[TaxonomiaRef(taxonomia_id=self.motivo.pk, nombre=self.motivo.nombre)],
+            detalle_usuario="Detalle de denuncia",
+        )
+
+    def test_usuario_normal_recibe_403_en_todos_los_endpoints_admin(self):
+        rep = self._crear_reporte("actividad", self.actividad.pk)
+        self.client.force_authenticate(user=self.normal)
+
+        self.assertEqual(self.client.get(reverse("admin-reportes-list")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("admin-reportes-detalle", args=[str(rep.pk)])).status_code, 403)
+        self.assertEqual(
+            self.client.post(
+                reverse("admin-reportes-resolver", args=[str(rep.pk)]),
+                {"accion": "sin_accion", "estado": "descartado"},
+                format="json",
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                reverse("admin-actividades-bloquear", args=[str(self.actividad.pk)]),
+                {"motivo": "Bloqueo de prueba"},
+                format="json",
+            ).status_code,
+            403,
+        )
+
+    def test_listar_filtrar_y_ver_detalle_reporte(self):
+        rep = self._crear_reporte("actividad", self.actividad.pk)
+        self.client.force_authenticate(user=self.admin)
+
+        r_list = self.client.get(reverse("admin-reportes-list"), {"estado": "pendiente"})
+        self.assertEqual(r_list.status_code, 200)
+        self.assertEqual(r_list.data["count"], 1)
+        self.assertEqual(r_list.data["results"][0]["id"], str(rep.pk))
+
+        r_det = self.client.get(reverse("admin-reportes-detalle", args=[str(rep.pk)]))
+        self.assertEqual(r_det.status_code, 200)
+        self.assertEqual(r_det.data["reportante"]["nombre_mostrar"], self.normal.nombre_mostrar)
+        self.assertEqual(r_det.data["objetivo"]["tipo"], "actividad")
+
+    @patch("usuarios.services.crear_notificacion_usuario")
+    @patch("usuarios.services.sincronizar_sala_chat_actividad")
+    def test_resolver_reporte_bloquear_actividad_la_saca_del_catalogo(self, mock_sync, mock_notif):
+        rep = self._crear_reporte("actividad", self.actividad.pk)
+        self.client.force_authenticate(user=self.admin)
+
+        resp = self.client.post(
+            reverse("admin-reportes-resolver", args=[str(rep.pk)]),
+            {"accion": "actividad_bloqueada", "estado": "resuelto", "observacion": "Incumple normas"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["estado"], "resuelto")
+        self.assertEqual(resp.data["resolucion_admin"]["accion_tomada"], "actividad_bloqueada")
+
+        self.actividad.refresh_from_db()
+        self.assertEqual(self.actividad.estado, Actividad.Estado.BLOQUEADA)
+        self.assertEqual(self.actividad.moderacion.bloqueado_por_admin_id, self.admin.pk)
+        mock_sync.assert_called_once()
+
+        # Desaparece del catálogo público
+        r_cat = self.client.get(reverse("actividades-list-create"))
+        self.assertEqual(len(r_cat.data), 0)
+
+        # Doble resolución -> 409
+        resp_dup = self.client.post(
+            reverse("admin-reportes-resolver", args=[str(rep.pk)]),
+            {"accion": "sin_accion", "estado": "descartado"},
+            format="json",
+        )
+        self.assertEqual(resp_dup.status_code, 409)
+
+    @patch("usuarios.services.fb_auth.update_user")
+    @patch("usuarios.services.fb_auth.revoke_refresh_tokens")
+    @patch("usuarios.services._firebase_app")
+    def test_resolver_reporte_suspender_cuenta(self, mock_app, mock_revoke, mock_update):
+        rep = self._crear_reporte("usuario", self.infractor.pk)
+        self.client.force_authenticate(user=self.admin)
+
+        resp = self.client.post(
+            reverse("admin-reportes-resolver", args=[str(rep.pk)]),
+            {"accion": "cuenta_suspendida", "estado": "resuelto", "observacion": "Acoso reiterado"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.infractor.refresh_from_db()
+        self.assertFalse(self.infractor.is_active)
+        mock_update.assert_called_once_with(
+            self.infractor.firebase_uid, disabled=True, app=mock_app.return_value
+        )
+        mock_revoke.assert_called_once_with(
+            self.infractor.firebase_uid, app=mock_app.return_value
+        )
+
+    @patch("usuarios.services.moderar_chat", return_value=True)
+    def test_resolver_reporte_ocultar_mensaje_chat(self, mock_moderar):
+        rep = self._crear_reporte("mensaje_chat", "msg999", actividad_id=self.actividad.pk, snapshot="insulto")
+        self.client.force_authenticate(user=self.admin)
+
+        resp = self.client.post(
+            reverse("admin-reportes-resolver", args=[str(rep.pk)]),
+            {"accion": "contenido_ocultado", "estado": "resuelto", "observacion": "Lenguaje ofensivo"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        mock_moderar.assert_called_once_with(self.actividad.pk, "msg999", self.admin.pk)
+
+    @patch("usuarios.services.crear_notificacion_usuario")
+    @patch("usuarios.services.sincronizar_sala_chat_actividad")
+    def test_bloquear_actividad_directo_sin_reporte(self, mock_sync, mock_notif):
+        self.client.force_authenticate(user=self.admin)
+        resp = self.client.post(
+            reverse("admin-actividades-bloquear", args=[str(self.actividad.pk)]),
+            {"motivo": "Bloqueo preventivo por seguridad"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.actividad.refresh_from_db()
+        self.assertEqual(self.actividad.estado, Actividad.Estado.BLOQUEADA)
+        self.assertEqual(self.actividad.moderacion.motivo, "Bloqueo preventivo por seguridad")
+
+
+class AutorizacionSeguridadTestCase(TransactionTestCase):
+    """Pruebas HU-035: 401 sin token, 403 por rol, campos prohibidos e inyección NoSQL."""
+
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Reporte.objects.all().delete()
+        Inscripcion.objects.all().delete()
+        Actividad.objects.all().delete()
+        Usuario.objects.all().delete()
+
+        self.client = APIClient()
+        self.persona = Usuario.objects.create(
+            firebase_uid="uid_seg_persona",
+            correo="seg_persona@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            rol=Usuario.Rol.CLIENTE,
+            nombre_mostrar="Persona Normal",
+            datos_persona=DatosPersona(nombres="Ana", apellidos="Segura", fecha_nacimiento=date(1992, 1, 1)),
+        )
+        self.empresa_no_aprobada = Usuario.objects.create(
+            firebase_uid="uid_seg_empresa",
+            correo="seg_empresa@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.EMPRESA,
+            rol=Usuario.Rol.CLIENTE,
+            nombre_mostrar="Empresa No Verificada",
+            datos_entidad=DatosEntidad(rut="76111222-3", razon_social="Empresa SpA", fecha_creacion=date(2020, 1, 1)),
+        )
+        self.fake_id = "000000000000000000000001"
+
+    def test_endpoints_protegidos_sin_token_responden_401(self):
+        rutas = [
+            ("post", reverse("auth-cerrar")),
+            ("get", reverse("perfil-detalle")),
+            ("patch", reverse("perfil-detalle")),
+            ("post", reverse("perfil-foto")),
+            ("get", reverse("perfil-habilidades")),
+            ("get", reverse("actividades-list-create")),
+            ("post", reverse("actividades-list-create")),
+            ("post", reverse("actividades-cercanas")),
+            ("get", reverse("actividades-detalle", args=[self.fake_id])),
+            ("patch", reverse("actividades-detalle", args=[self.fake_id])),
+            ("post", reverse("actividades-portada", args=[self.fake_id])),
+            ("post", reverse("actividades-inscribir", args=[self.fake_id])),
+            ("delete", reverse("actividades-inscribir", args=[self.fake_id])),
+            ("get", reverse("inscripciones-mias")),
+            ("post", reverse("actividades-chat-ocultar", args=[self.fake_id, "m1"])),
+            ("post", reverse("reportes-crear")),
+            ("post", reverse("perfil-documentos-empresa")),
+            ("post", reverse("perfil-verificacion-persona")),
+            ("get", reverse("admin-reportes-list")),
+            ("get", reverse("admin-reportes-detalle", args=[self.fake_id])),
+            ("post", reverse("admin-reportes-resolver", args=[self.fake_id])),
+            ("post", reverse("admin-actividades-bloquear", args=[self.fake_id])),
+        ]
+        for metodo, url in rutas:
+            resp = getattr(self.client, metodo)(url, {}, format="json")
+            self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED, f"Falló 401 en {metodo.upper()} {url}")
+
+    @patch("usuarios.authentication.verificar_token")
+    def test_403_por_rol_usando_firebase_authentication_simulado(self, mock_verify):
+        # 1. Organización no aprobada intenta publicar -> 403
+        mock_verify.return_value = {"uid": self.empresa_no_aprobada.firebase_uid, "email": self.empresa_no_aprobada.correo}
+        headers = {"HTTP_AUTHORIZATION": "Bearer token-falso-empresa"}
+        r_pub = self.client.post(reverse("actividades-list-create"), {}, format="json", **headers)
+        self.assertEqual(r_pub.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 2. Organización intenta inscribirse -> 403
+        r_insc = self.client.post(reverse("actividades-inscribir", args=[self.fake_id]), {}, format="json", **headers)
+        self.assertEqual(r_insc.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 3. Usuario normal intenta entrar a admin -> 403
+        mock_verify.return_value = {"uid": self.persona.firebase_uid, "email": self.persona.correo}
+        headers_persona = {"HTTP_AUTHORIZATION": "Bearer token-falso-persona"}
+        r_admin = self.client.get(reverse("admin-reportes-list"), **headers_persona)
+        self.assertEqual(r_admin.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_campos_prohibidos_son_ignorados_en_patch_perfil(self):
+        self.client.force_authenticate(user=self.persona)
+        resp = self.client.patch(
+            reverse("perfil-detalle"),
+            {
+                "nombre_mostrar": "Ana Actualizada",
+                "rol": "admin",
+                "is_active": False,
+                "firebase_uid": "uid_hackeado",
+                "verificacion_publicador": {"estado": "aprobada"},
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.persona.refresh_from_db()
+        self.assertEqual(self.persona.rol, Usuario.Rol.CLIENTE)
+        self.assertTrue(self.persona.is_active)
+        self.assertEqual(self.persona.firebase_uid, "uid_seg_persona")
+        self.assertIsNone(self.persona.verificacion_publicador)
+
+    def test_inyeccion_nosql_en_filtros_no_expone_datos(self):
+        self.client.force_authenticate(user=self.persona)
+        # Operador NoSQL como string en query param se trata como texto literal (sin inyección)
+        r_cat = self.client.get(reverse("actividades-list-create"), {"comuna": '{"$ne": ""}'})
+        self.assertEqual(r_cat.status_code, status.HTTP_200_OK)
+        self.assertEqual(r_cat.data, [])
+
+        # Operador NoSQL como dict en JSON body responde 400
+        r_cerc = self.client.post(
+            reverse("actividades-cercanas"),
+            {"latitud": -33.45, "longitud": -70.66, "comuna": {"$ne": ""}},
+            format="json",
+        )
+        self.assertEqual(r_cerc.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class AdminPanelUsuariosTaxonomiasTestCase(TransactionTestCase):
+    """Pruebas HU-031: gestión de usuarios y taxonomías por admin."""
+
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Taxonomia.objects.all().delete()
+        Usuario.objects.all().delete()
+        self.client = APIClient()
+        fecha_nac = date(1990, 1, 1)
+
+        self.admin = Usuario.objects.create(
+            firebase_uid="uid_admin_hu031",
+            correo="admin31@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            rol=Usuario.Rol.ADMIN,
+            nombre_mostrar="Admin Panel",
+            datos_persona=DatosPersona(nombres="Admin", apellidos="Panel", fecha_nacimiento=fecha_nac),
+        )
+        self.usuario = Usuario.objects.create(
+            firebase_uid="uid_user_hu031",
+            correo="maria@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            rol=Usuario.Rol.CLIENTE,
+            nombre_mostrar="María López",
+            datos_persona=DatosPersona(nombres="María", apellidos="López", fecha_nacimiento=fecha_nac),
+        )
+
+    def test_usuario_normal_recibe_403(self):
+        self.client.force_authenticate(user=self.usuario)
+        self.assertEqual(self.client.get(reverse("admin-usuarios-list")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("admin-taxonomias-list-create")).status_code, 403)
+
+    @patch("usuarios.services.crear_notificacion_usuario")
+    @patch("usuarios.services.fb_auth.update_user")
+    @patch("usuarios.services.fb_auth.revoke_refresh_tokens")
+    @patch("usuarios.services._firebase_app")
+    def test_buscar_desactivar_reactivar_usuario_y_no_autodesactivarse(
+        self, mock_app, mock_revoke, mock_update, mock_notif
+    ):
+        self.client.force_authenticate(user=self.admin)
+
+        # Buscar por nombre/correo
+        r_busq = self.client.get(reverse("admin-usuarios-list"), {"q": "maria"})
+        self.assertEqual(r_busq.status_code, 200)
+        self.assertEqual(r_busq.data["count"], 1)
+
+        # No puede desactivarse a sí mismo -> 400
+        r_self = self.client.post(
+            reverse("admin-usuarios-desactivar", args=[str(self.admin.pk)]),
+            {"motivo": "Intento de autodesactivación"},
+            format="json",
+        )
+        self.assertEqual(r_self.status_code, 400)
+
+        # Desactivar otro usuario
+        r_des = self.client.post(
+            reverse("admin-usuarios-desactivar", args=[str(self.usuario.pk)]),
+            {"motivo": "Incumplimiento reiterado"},
+            format="json",
+        )
+        self.assertEqual(r_des.status_code, 200)
+        self.usuario.refresh_from_db()
+        self.assertFalse(self.usuario.is_active)
+
+        # Reactivar usuario
+        r_reac = self.client.post(reverse("admin-usuarios-reactivar", args=[str(self.usuario.pk)]))
+        self.assertEqual(r_reac.status_code, 200)
+        self.usuario.refresh_from_db()
+        self.assertTrue(self.usuario.is_active)
+
+    def test_crud_taxonomias_y_duplicado_409(self):
+        self.client.force_authenticate(user=self.admin)
+        url = reverse("admin-taxonomias-list-create")
+
+        r1 = self.client.post(url, {"tipo": "categoria", "nombre": "Música"}, format="json")
+        self.assertEqual(r1.status_code, 201)
+        tax_id = r1.data["id"]
+
+        # Duplicado (mismo tipo + slug) -> 409
+        r_dup = self.client.post(url, {"tipo": "categoria", "nombre": "Musica"}, format="json")
+        self.assertEqual(r_dup.status_code, 409)
+
+        # Desactivar -> desaparece de GET /api/taxonomias/?tipo=categoria
+        r_patch = self.client.patch(
+            reverse("admin-taxonomias-update", args=[tax_id]),
+            {"activa": False},
+            format="json",
+        )
+        self.assertEqual(r_patch.status_code, 200)
+        self.assertFalse(r_patch.data["activa"])
+
+        r_pub = self.client.get(reverse("taxonomias-list"), {"tipo": "categoria"})
+        self.assertEqual(r_pub.status_code, 200)
+        self.assertEqual(len(r_pub.data), 0)
+
+
+class AdminOrganizacionesTestCase(TransactionTestCase):
+    """Pruebas HU-037: revisión, URLs firmadas, aprobación, rechazo y revocación de organizaciones."""
+
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Usuario.objects.all().delete()
+        self.client = APIClient()
+
+        from usuarios.models import DocumentosVerificacion, VerificacionPublicador
+
+        self.admin = Usuario.objects.create(
+            firebase_uid="uid_admin_hu037",
+            correo="admin37@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            rol=Usuario.Rol.ADMIN,
+            nombre_mostrar="Admin Org",
+            datos_persona=DatosPersona(nombres="Admin", apellidos="Org", fecha_nacimiento=date(1990, 1, 1)),
+        )
+        self.org = Usuario.objects.create(
+            firebase_uid="uid_org_hu037",
+            correo="org37@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.EMPRESA,
+            rol=Usuario.Rol.CLIENTE,
+            nombre_mostrar="Fundación Sabiduría",
+            datos_entidad=DatosEntidad(
+                rut="76111222-3", razon_social="Fundación Sabiduría", fecha_creacion=date(2019, 1, 1)
+            ),
+            verificacion_publicador=VerificacionPublicador(
+                estado=VerificacionPublicador.Estado.PENDIENTE,
+                documentos=DocumentosVerificacion(
+                    erut=DocumentoPrivado(public_id="verif/erut1", resource_type="raw", formato="pdf"),
+                    documento_representacion=DocumentoPrivado(public_id="verif/rep1", resource_type="raw", formato="pdf"),
+                    cedula_anverso=DocumentoPrivado(public_id="verif/anv1", resource_type="image", formato="jpg"),
+                    cedula_reverso=DocumentoPrivado(public_id="verif/rev1", resource_type="image", formato="jpg"),
+                ),
+            ),
+        )
+
+    @patch("usuarios.views.generar_url_firmada", return_value="https://cloudinary.test/firmada?exp=300")
+    @patch("usuarios.services.crear_notificacion_usuario")
+    def test_flujo_completo_organizacion(self, mock_notif, mock_url):
+        self.client.force_authenticate(user=self.admin)
+
+        # 1. Listar pendientes
+        r_list = self.client.get(reverse("admin-organizaciones-list"), {"estado": "pendiente"})
+        self.assertEqual(r_list.status_code, 200)
+        self.assertEqual(len(r_list.data), 1)
+
+        # 2. Detalle con URL firmada temporal y Cache-Control: no-store
+        r_det = self.client.get(reverse("admin-organizaciones-detalle", args=[str(self.org.pk)]))
+        self.assertEqual(r_det.status_code, 200)
+        self.assertEqual(r_det.headers.get("Cache-Control"), "no-store")
+        self.assertEqual(r_det.data["documentos"]["erut"]["url_firmada"], "https://cloudinary.test/firmada?exp=300")
+
+        # 3. Aprobar -> rol publicador
+        r_ap = self.client.post(
+            reverse("admin-organizaciones-aprobar", args=[str(self.org.pk)]),
+            {"observacion": "Documentos conformes"},
+            format="json",
+        )
+        self.assertEqual(r_ap.status_code, 200)
+        self.org.refresh_from_db()
+        self.assertEqual(self.org.rol, Usuario.Rol.PUBLICADOR)
+        self.assertEqual(self.org.verificacion_publicador.estado, "aprobada")
+
+        # 4. Revocar -> rol vuelve a cliente
+        r_rev = self.client.post(
+            reverse("admin-organizaciones-revocar", args=[str(self.org.pk)]),
+            {"motivo": "Incumplimiento de términos"},
+            format="json",
+        )
+        self.assertEqual(r_rev.status_code, 200)
+        self.org.refresh_from_db()
+        self.assertEqual(self.org.rol, Usuario.Rol.CLIENTE)
+
+        # 5. Rechazar sin motivo -> 400; con motivo -> 200
+        self.assertEqual(
+            self.client.post(reverse("admin-organizaciones-rechazar", args=[str(self.org.pk)]), {}, format="json").status_code,
+            400,
+        )
+        r_rec = self.client.post(
+            reverse("admin-organizaciones-rechazar", args=[str(self.org.pk)]),
+            {"motivo": "e-RUT ilegible"},
+            format="json",
+        )
+        self.assertEqual(r_rec.status_code, 200)
+        self.org.refresh_from_db()
+        self.assertEqual(self.org.verificacion_publicador.estado, "rechazada")
+        self.assertEqual(self.org.verificacion_publicador.revision_admin.observacion, "e-RUT ilegible")
+
+
+class CrearAdminCommandTestCase(TransactionTestCase):
+    """Pruebas HU-038: comando manage.py crear_admin."""
+
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Usuario.objects.all().delete()
+
+    @patch("usuarios.management.commands.crear_admin.getpass.getpass", side_effect=["claveSegura123", "claveSegura123"])
+    @patch("usuarios.management.commands.crear_admin.fb_auth.create_user")
+    @patch("usuarios.management.commands.crear_admin.fb_auth.get_user_by_email")
+    @patch("usuarios.management.commands.crear_admin._firebase_app")
+    def test_crear_admin_nuevo_y_promover_existente(self, mock_app, mock_get_email, mock_create, mock_getpass):
+        from django.core.management import call_command
+        from firebase_admin import auth as fb_auth
+
+        mock_get_email.side_effect = fb_auth.UserNotFoundError("no existe")
+        mock_create.return_value = MagicMock(uid="uid_nuevo_admin_cmd")
+
+        call_command("crear_admin", correo="nuevo_admin@ejemplo.cl", nombre="Admin Demo")
+        admin = Usuario.objects.get(correo="nuevo_admin@ejemplo.cl")
+        self.assertEqual(admin.rol, Usuario.Rol.ADMIN)
+        self.assertEqual(admin.firebase_uid, "uid_nuevo_admin_cmd")
+
+        # Promover usuario existente con confirmación
+        normal = Usuario.objects.create(
+            firebase_uid="uid_normal_promover",
+            correo="normal@ejemplo.cl",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            rol=Usuario.Rol.CLIENTE,
+            nombre_mostrar="Normal",
+            datos_persona=DatosPersona(nombres="Normal", apellidos="Uno", fecha_nacimiento=date(1990, 1, 1)),
+        )
+        with patch("builtins.input", return_value="s"):
+            call_command("crear_admin", correo="normal@ejemplo.cl", nombre="Normal")
+        normal.refresh_from_db()
+        self.assertEqual(normal.rol, Usuario.Rol.ADMIN)
