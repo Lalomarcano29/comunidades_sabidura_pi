@@ -1,4 +1,5 @@
 import {
+  Link,
   Navigate,
   Route,
   Routes,
@@ -30,7 +31,6 @@ function App() {
       setTokenRegistroPendiente={setTokenRegistroPendiente}
     />
   );
-
   return (
     <Routes>
       <Route path="/" element={<Navigate to="/actividades" replace />} />
@@ -45,7 +45,28 @@ function App() {
         <Route path="/actividades/nueva" element={pantallas} />
         <Route path="/actividades/:id" element={pantallas} />
       </Route>
+      <Route path="*" element={<PaginaNoEncontrada />} />
     </Routes>
+  );
+}
+function PaginaNoEncontrada() {
+  const { estaAutenticado } = useAuth();
+
+  return (
+    <main className="login-page inicio-sesion">
+      <section className="login-container" aria-labelledby="titulo-404">
+        <h1 id="titulo-404">Página no encontrada</h1>
+        <p className="login-subtitle">
+          Revisa la dirección o vuelve a una pantalla de la aplicación.
+        </p>
+        <Link
+          className="btn-secondary"
+          to={estaAutenticado ? "/actividades" : "/login"}
+        >
+          {estaAutenticado ? "Volver al catálogo" : "Ir a iniciar sesión"}
+        </Link>
+      </section>
+    </main>
   );
 }
 
@@ -162,7 +183,10 @@ function Pantallas({
       setCargando(false);
     }
   };
-  if (estaAutenticado && (ubicacion.pathname === "/login" || esRegistro || modoRecuperar)) {
+  if (
+    estaAutenticado &&
+    (ubicacion.pathname === "/login" || esRegistro || modoRecuperar)
+  ) {
     return <Navigate to={destinoPendiente || "/actividades"} replace />;
   }
 
