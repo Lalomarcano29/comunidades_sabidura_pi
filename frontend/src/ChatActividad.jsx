@@ -1,0 +1,200 @@
+import { useEffect, useState } from "react";
+import { getIdTokenResult, onAuthStateChanged } from "firebase/auth";
+import {
+  addDoc,
+  collection,
+  doc,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  where,
+} from "firebase/firestore";
+import { Link, useParams } from "react-router-dom";
+import { auth, db } from "./firebase.js";
+
+export default function ChatActividad() {
+  const { id } = useParams();
+  const [estado, setEstado] = useState("cargando");
+  const [consultaMensajes, setConsultaMensajes] = useState(null);
+  const [estadoSala, setEstadoSala] = useState(null);
+  const [texto, setTexto] = useState("");
+  const [enviando, setEnviando] = useState(false);
+  const [errorEnvio, setErrorEnvio] = useState("");
+
+  useEffect(() => {
+    let dejarDeEscucharSala;
+
+    const dejarDeEscucharAuth = onAuthStateChanged(auth, (usuario) => {
+      dejarDeEscucharSala?.();
+
+      if (!usuario) {
+        setEstado("sin-firebase");
+        return;
+      }
+
+      setEstado("cargando");
+      dejarDeEscucharSala = onSnapshot(
+        doc(db, "actividades", id),
+        (sala) => {
+          setEstadoSala(sala.exists() ? sala.data().estado : null);
+          setEstado(sala.exists() ? "disponible" : "sin-sala");
+        },
+        (error) =>
+          setEstado(
+            error.code === "permission-denied" ? "sin-acceso" : "error",
+          ),
+      );
+    });
+
+    return () => {
+      dejarDeEscucharAuth();
+      dejarDeEscucharSala?.();
+    };
+  }, [id]);
+
+  useEffect(() => {
+    if (estado !== "disponible") return;
+
+    const mensajesVisibles = query(
+      collection(db, "actividades", id, "mensajes"),
+      where("oculto", "==", false),
+      orderBy("creado_en", "asc"),
+    );
+
+    return onSnapshot(
+      mensajesVisibles,
+      (resultado) => {
+        setConsultaMensajes({
+          idSala: id,
+          filas: resultado.docs.map((mensaje) => ({
+            id: mensaje.id,
+            ...mensaje.data(),
+          })),
+          error: "",
+        });
+      },
+      () => {
+        setConsultaMensajes({
+          idSala: id,
+          filas: [],
+          error: "No se pudieron cargar los mensajes.",
+        });
+      },
+    );
+  }, [estado, id]);
+  async function enviarMensaje(evento) {
+    evento.preventDefault();
+
+    const mensaje = texto.trim();
+    if (!mensaje || mensaje.length > 1000 || enviando) return;
+    if (estado !== "disponible" || estadoSala !== "publicada") return;
+
+    const usuario = auth.currentUser;
+    if (!usuario) {
+      setErrorEnvio("Vuelve a iniciar sesión para enviar mensajes.");
+      return;
+    }
+
+    setEnviando(true);
+    setErrorEnvio("");
+
+    try {
+      const { claims } = await getIdTokenResult(usuario);
+      const nombre = claims.nombre;
+
+      if (typeof nombre !== "string" || !nombre.trim()) {
+        setErrorEnvio(
+          "Vuelve a iniciar sesión para actualizar tu nombre en el chat.",
+        );
+        return;
+      }
+
+      await addDoc(collection(db, "actividades", id, "mensajes"), {
+        autor_uid: usuario.uid,
+        autor_nombre: nombre,
+        texto: mensaje,
+        creado_en: serverTimestamp(),
+        oculto: false,
+      });
+
+      setTexto("");
+    } catch (error) {
+      setErrorEnvio(
+        error.code === "permission-denied"
+          ? "No tienes permiso para enviar mensajes en esta sala."
+          : "No se pudo enviar el mensaje. Inténtalo nuevamente.",
+      );
+    } finally {
+      setEnviando(false);
+    }
+  }
+  const mensajes = {
+    cargando: "Comprobando acceso al chat…",
+    "sin-firebase": "La sesión de Firebase aún no está disponible.",
+    disponible: "Tienes acceso a la sala.",
+    "sin-sala": "La sala de esta actividad todavía no está disponible.",
+    "sin-acceso": "No tienes acceso a este chat.",
+    error: "No pudimos abrir el chat. Inténtalo nuevamente.",
+  };
+
+  return (
+    <main className="login-page inicio-sesion">
+      <section className="login-container">
+        <h1>Chat de la actividad</h1>
+        <p className="login-subtitle" role="status">
+          {mensajes[estado]}
+        </p>
+        {estado === "disponible" && (
+          <section aria-label="Mensajes del chat">
+            {consultaMensajes?.idSala !== id ? (
+              <p role="status">Cargando mensajes…</p>
+            ) : consultaMensajes.error ? (
+              <p role="alert">{consultaMensajes.error}</p>
+            ) : consultaMensajes.filas.length === 0 ? (
+              <p>Aún no hay mensajes en esta sala.</p>
+            ) : (
+              <ul>
+                {consultaMensajes.filas.map((mensaje) => (
+                  <li key={mensaje.id}>
+                    <strong>{mensaje.autor_nombre}</strong>
+                    <p>{mensaje.texto}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+        {estado === "disponible" &&
+            (estadoSala === "publicada" ? (
+              <form onSubmit={enviarMensaje}>
+                <label htmlFor="mensaje-chat">Escribe un mensaje</label>
+                <input
+                  id="mensaje-chat"
+                  type="text"
+                  value={texto}
+                  maxLength={1000}
+                  disabled={enviando}
+                  aria-describedby="contador-chat"
+                  onChange={(evento) => setTexto(evento.target.value)}
+                />
+                <small id="contador-chat">{texto.length}/1000</small>
+                {errorEnvio && <p role="alert">{errorEnvio}</p>}
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  disabled={enviando || !texto.trim()}
+                >
+                  {enviando ? "Enviando…" : "Enviar"}
+                </button>
+              </form>
+            ) : (
+              <p role="status">Este chat está cerrado.</p>
+            ))}
+        <Link to={`/actividades/${encodeURIComponent(id)}`}>
+          Volver a la ficha
+        </Link>
+      </section>
+    </main>
+  );
+}

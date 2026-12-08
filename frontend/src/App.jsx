@@ -19,6 +19,7 @@ import Perfil from "./Perfil.jsx";
 import Actividades from "./Actividades.jsx";
 import CrearActividad from "./CrearActividad.jsx";
 import RutaAdmin from "./components/RutaAdmin.jsx";
+import ChatActividad from "./ChatActividad.jsx";
 
 function App() {
   const [correo, setCorreo] = useState("");
@@ -45,6 +46,7 @@ function App() {
         <Route path="/perfil" element={pantallas} />
         <Route path="/actividades/nueva" element={pantallas} />
         <Route path="/actividades/:id" element={pantallas} />
+        <Route path="/actividades/:id/chat" element={<ChatActividad />} />
       </Route>
       <Route path="*" element={<PaginaNoEncontrada />} />
       <Route element={<RutaAdmin />}>
