@@ -272,11 +272,11 @@ class LoginView(APIView):
         if not usuario.is_active:
             return Response({"detail": MENSAJE_LOGIN_FALLIDO}, status=status.HTTP_401_UNAUTHORIZED)
 
-        # Generar Custom Token inyectando el rol (útil para reglas de Firestore)
+        # Generar Custom Token inyectando rol y nombre (las reglas de Firestore validan el autor del chat)
         try:
             custom_token = fb_auth.create_custom_token(
                 usuario.firebase_uid,
-                {"rol": usuario.rol},
+                {"rol": usuario.rol, "nombre": usuario.nombre_mostrar},
                 app=_firebase_app(),
             )
         except (FirebaseError, ValueError) as exc:
@@ -653,7 +653,7 @@ class ActividadListCreateView(APIView):
         description=(
             "Obtiene todas las actividades publicadas. Admite filtro opcional ?comuna=. Disponible para cualquier usuario autenticado. "
             "Cada actividad incluye `ubicacion` con `comuna` y `direccion_privada` (misma forma que en la ficha); "
-            "las coordenadas exactas nunca se devuelven. En actividades online `ubicacion` es null."
+            "las coordenadas exactas nunca se devuelven (RNF-06). En actividades online `ubicacion` es null."
         ),
         responses=respuestas_http({
             200: ActividadSerializer(many=True),
@@ -903,7 +903,7 @@ class ActividadDetalleView(APIView):
             "Retorna descripción íntegra, categoría, fecha/horario, "
             "duración en minutos, cupos (total y disponibles), costo y datos del creador. "
             "`ubicacion` incluye `comuna` y `direccion_privada` para cualquier usuario autenticado; "
-            "las coordenadas exactas nunca se devuelven, tampoco al creador. "
+            "las coordenadas exactas nunca se devuelven, tampoco al creador (RNF-06). "
             "En actividades online `ubicacion` es null."
         ),
         responses=respuestas_http({
@@ -1138,7 +1138,7 @@ class ActividadesCercanasView(APIView):
         description=(
             "Recibe coordenadas del dispositivo sin almacenarlas y devuelve actividades cercanas en km enteros usando $geoNear. "
             "Cada actividad incluye `ubicacion` con `comuna` y `direccion_privada` y `distancia_aprox_km`; "
-            "las coordenadas exactas de la actividad nunca se devuelven."
+            "las coordenadas exactas de la actividad nunca se devuelven (RNF-06)."
         ),
         request=ProximidadSerializer,
         responses=respuestas_http({
