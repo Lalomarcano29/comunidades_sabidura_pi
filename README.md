@@ -103,6 +103,7 @@ La documentación del proyecto se organiza en los siguientes apartados:
 - [Guía de usuario](docs/guia_usuario.md): instrucciones para utilizar las funcionalidades de la plataforma.
 - [Documentación de QA](docs/qa/ejecucion.md): registro de ejecución de pruebas y validaciones.
 - [Hallazgos de QA](docs/qa/hallazgos.md): incidencias identificadas durante las pruebas.
+```
 
 ## Pruebas automatizadas
 
