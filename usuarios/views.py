@@ -708,7 +708,8 @@ class ActividadListCreateView(APIView):
         }),
     )
     def get(self, request):
-        _finalizar_vencidas_seguro
+        _finalizar_vencidas_seguro()
+        
         filtros = {
             "estado": Actividad.Estado.PUBLICADA,
             "horario__inicio__gt": timezone.now()
@@ -961,7 +962,8 @@ class ActividadDetalleView(APIView):
         }),
     )
     def get(self, request, actividad_id):
-        _finalizar_vencidas_seguro
+        _finalizar_vencidas_seguro()
+        
         try:
             oid = ObjectId(str(actividad_id))
         except (InvalidId, TypeError):
