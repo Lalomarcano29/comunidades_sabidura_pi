@@ -57,6 +57,24 @@ export async function ejecutarSolicitudAutenticada(
     return operacion(tokenRenovado);
   }
 }
+export async function crearReporte(credencial, datos) {
+  const token = await resolverBearer(credencial);
+
+  const respuesta = await fetch(urlApi("/api/reportes/"), {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(datos),
+  });
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
 
 export async function listarMisInscripciones(credencial) {
   const token = await resolverBearer(credencial);
