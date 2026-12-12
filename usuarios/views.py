@@ -91,6 +91,7 @@ from .services import (
     ReporteYaResuelto,
     OrganizacionInvalida,
     TaxonomiaDuplicada,
+    _sincronizar_chat_seguro,
     desactivar_usuario_admin,
     reactivar_usuario_admin,
     crear_taxonomia_admin,
@@ -672,7 +673,7 @@ def crear_actividad_desde_datos(usuario: Usuario, data: dict) -> Actividad:
 
     actividad.save()
     sincronizar_sala_chat_actividad(actividad)
-    agregar_miembro_chat(actividad.pk, usuario.firebase_uid)
+    _sincronizar_chat_seguro(agregar_miembro_chat, actividad.pk, usuario.firebase_uid)
     return actividad
 
 

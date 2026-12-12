@@ -1815,3 +1815,99 @@ class CrearAdminCommandTestCase(TransactionTestCase):
             call_command("crear_admin", correo="normal@ejemplo.cl", nombre="Normal")
         normal.refresh_from_db()
         self.assertEqual(normal.rol, Usuario.Rol.ADMIN)
+
+
+class CancelacionMasivaYNotificacionesTestCase(TransactionTestCase):
+    """Pruebas PI-132: cancelación en lote, conteo real de notificaciones y solo_lectura en FINALIZADA."""
+
+    def setUp(self):
+        _obtener_db_nativa.cache_clear()
+        Inscripcion.objects.all().delete()
+        Actividad.objects.all().delete()
+        Usuario.objects.all().delete()
+
+        fecha_nac = date(1990, 5, 10)
+        self.organizador = Usuario.objects.create(
+            firebase_uid="uid_org_pi132",
+            correo="org_pi132@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            nombre_mostrar="Organizador PI132",
+            datos_persona=DatosPersona(nombres="Org", apellidos="Uno", fecha_nacimiento=fecha_nac),
+        )
+        self.user1 = Usuario.objects.create(
+            firebase_uid="uid_u1_pi132",
+            correo="u1_pi132@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            nombre_mostrar="Participante Uno",
+            datos_persona=DatosPersona(nombres="Ana", apellidos="Uno", fecha_nacimiento=fecha_nac),
+        )
+        self.user2 = Usuario.objects.create(
+            firebase_uid="uid_u2_pi132",
+            correo="u2_pi132@ejemplo.com",
+            tipo_cuenta=Usuario.TipoCuenta.PERSONA,
+            nombre_mostrar="Participante Dos",
+            datos_persona=DatosPersona(nombres="Luis", apellidos="Dos", fecha_nacimiento=fecha_nac),
+        )
+        inicio = timezone.now() + timedelta(days=2)
+        self.actividad = Actividad.objects.create(
+            titulo="Taller PI-132",
+            descripcion="Prueba cancelación masiva",
+            modalidad=Actividad.Modalidad.ONLINE,
+            estado=Actividad.Estado.PUBLICADA,
+            clasificacion=Clasificacion(
+                categoria=TaxonomiaRef(taxonomia_id="000000000000000000000001", nombre="Edu"),
+                nivel_esfuerzo=TaxonomiaRef(taxonomia_id="000000000000000000000002", nombre="Bajo"),
+            ),
+            horario=Horario(inicio=inicio, fin=inicio + timedelta(hours=2)),
+            cupos=Cupos(total=10, disponible=10),
+            creador=Creador(
+                usuario_id=self.organizador.pk,
+                nombre_mostrar="Organizador PI132",
+                tipo_cuenta="persona",
+            ),
+        )
+
+    @patch("usuarios.services.crear_notificacion_usuario", return_value=True)
+    @patch("usuarios.services.agregar_miembro_chat")
+    def test_cancelacion_en_lote_y_conteo_real_cuando_firestore_falla(self, mock_chat, mock_notif):
+        from usuarios.services import procesar_cancelacion_actividad
+
+        inscribir(self.user1, self.actividad.pk)
+        inscribir(self.user2, self.actividad.pk)
+
+        with patch("usuarios.services.crear_notificacion_usuario", side_effect=[True, False]):
+            notificados = procesar_cancelacion_actividad(self.actividad.pk)
+
+        self.assertEqual(notificados, 1)
+        self.assertEqual(
+            Inscripcion.objects.filter(
+                actividad=self.actividad, estado=Inscripcion.Estado.CONFIRMADA
+            ).count(),
+            0,
+        )
+        self.assertEqual(
+            Inscripcion.objects.filter(
+                actividad=self.actividad, estado=Inscripcion.Estado.CANCELADA
+            ).count(),
+            2,
+        )
+
+    @patch("usuarios.services._firestore")
+    def test_crear_notificacion_retorna_false_si_firestore_falla(self, mock_fs):
+        from usuarios.services import crear_notificacion_usuario
+
+        mock_fs.side_effect = RuntimeError("Firestore caído")
+        self.assertFalse(crear_notificacion_usuario("uid_x", "Hola", "Mensaje"))
+        self.assertFalse(crear_notificacion_usuario("", "Hola", "Mensaje"))
+
+    @patch("usuarios.services._doc_actividad")
+    def test_sincronizar_sala_finalizada_activa_solo_lectura(self, mock_doc):
+        from usuarios.services import sincronizar_sala_chat_actividad
+
+        self.actividad.estado = Actividad.Estado.FINALIZADA
+        sincronizar_sala_chat_actividad(self.actividad)
+
+        mock_doc.return_value.set.assert_called_once()
+        payload = mock_doc.return_value.set.call_args.args[0]
+        self.assertTrue(payload["solo_lectura"])
+        self.assertEqual(payload["estado"], Actividad.Estado.FINALIZADA)
