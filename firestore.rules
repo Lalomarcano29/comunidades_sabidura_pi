@@ -1,7 +1,7 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
+
     // Función de ayuda para validar que el usuario inició sesión
     function isAuth() {
       return request.auth != null;
@@ -15,6 +15,16 @@ service cloud.firestore {
     // El usuario autenticado figura como miembro de la sala
     function esMiembro(actividadId) {
       return exists(/databases/$(database)/documents/actividades/$(actividadId)/miembros/$(request.auth.uid));
+    }
+
+    // La sala admite nuevos mensajes solo si está publicada, no está en solo lectura y aún no supera horario_fin
+    function salaAbierta(actividadId) {
+      let sala = get(/databases/$(database)/documents/actividades/$(actividadId)).data;
+      return sala.estado == "publicada"
+        && sala.get("solo_lectura", false) == false
+        && ("horario_fin" in sala)
+        && sala.horario_fin is timestamp
+        && request.time < sala.horario_fin;
     }
 
     match /actividades/{actividadId} {
@@ -37,13 +47,14 @@ service cloud.firestore {
         // LEER:
         //  - Organizador: ve todos los mensajes, incluidos los ocultos (evidencia).
         //  - Miembro: solo los no ocultos. La consulta del cliente debe incluir where("oculto", "==", false).
-        // Si la actividad se cancela o finaliza, la lectura sigue permitida (sala en solo lectura).
+        // Si la actividad se cancela, bloquea o finaliza, la lectura sigue permitida (sala en solo lectura).
         allow read: if isAuth() && (
           esOrganizador(actividadId) ||
           (esMiembro(actividadId) && resource.data.get("oculto", false) == false)
         );
 
-        // CREAR: miembro u organizador, con actividad publicada, y solo con estos campos exactos:
+        // CREAR: miembro u organizador, con sala abierta (publicada, solo_lectura == false y antes de horario_fin),
+        // y solo con estos campos exactos:
         //   autor_uid    = uid del que escribe (no falsificable)
         //   autor_nombre = nombre para mostrar, tomado del claim "nombre" del custom token (no falsificable)
         //   texto        = string de 1 a 1000 caracteres
@@ -60,7 +71,7 @@ service cloud.firestore {
           && request.resource.data.texto.size() <= 1000
           && request.resource.data.creado_en == request.time
           && request.resource.data.oculto == false
-          && get(/databases/$(database)/documents/actividades/$(actividadId)).data.estado == "publicada"
+          && salaAbierta(actividadId)
           && (esMiembro(actividadId) || esOrganizador(actividadId));
 
         // ACTUALIZAR/BORRAR: Nadie desde el navegador. La moderación pasará por nuestro backend.

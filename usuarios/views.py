@@ -3,6 +3,7 @@ import unicodedata
 
 from bson import ObjectId
 from bson.errors import InvalidId
+from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError
 from django.db.models import Q
@@ -116,6 +117,7 @@ from .services import (
     subir_documentos,
     subir_imagen,
     _coleccion_actividades,
+    finalizar_actividades_vencidas,
 )
 from .validators import limpiar_espacios, normalizar_comuna
 
@@ -677,6 +679,16 @@ def crear_actividad_desde_datos(usuario: Usuario, data: dict) -> Actividad:
     return actividad
 
 
+def _finalizar_vencidas_seguro() -> None:
+    """Ejecuta finalizar_actividades_vencidas() a lo sumo una vez por minuto sin romper la vista."""
+    if not cache.add("lock_finalizar_actividades_vencidas", True, timeout=60):
+        return
+    try:
+        finalizar_actividades_vencidas()
+    except Exception:
+        logger.exception("Error al finalizar actividades vencidas bajo demanda.")
+
+
 class ActividadListCreateView(APIView):
     def get_permissions(self):
         """Todos los autenticados pueden ver (GET), solo publicadores pueden crear (POST)."""
@@ -1036,6 +1048,7 @@ class ActividadDetalleView(APIView):
                 actividad.horario.inicio = horario["inicio"]
             if "fin" in horario:
                 actividad.horario.fin = horario["fin"]
+                sincronizar_chat = True
 
         if datos.get("estado") == Actividad.Estado.CANCELADA:
             actividad.estado = Actividad.Estado.CANCELADA
