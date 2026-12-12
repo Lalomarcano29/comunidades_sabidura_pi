@@ -306,12 +306,6 @@ def crear_notificacion_usuario(
     if not firebase_uid:
         return False
 
-    coleccion = (
-        _firestore()
-        .collection("usuarios_notificaciones")
-        .document(firebase_uid)
-        .collection("items")
-    )
     payload = {
         "titulo": titulo,
         "mensaje": mensaje,
@@ -323,22 +317,16 @@ def crear_notificacion_usuario(
 
     for intento in range(3):
         try:
-            coleccion.add(payload)
+            _firestore().collection("usuarios_notificaciones").document(firebase_uid).collection(
+                "items"
+            ).add(payload)
             return True
-        except ValueError:
-            # Error de programación o datos inválidos: reintentar no lo solucionará
-            logger.exception("Payload inválido al crear notificación en Firestore para uid %s", firebase_uid)
-            return False
         except Exception:
             if intento < 2:
                 time.sleep(0.2 * (intento + 1))
                 continue
-            logger.exception(
-                "No se pudo crear notificación en Firestore para uid %s tras 3 intentos",
-                firebase_uid,
-            )
+            logger.exception("No se pudo crear notificación en Firestore para uid %s tras 3 intentos", firebase_uid)
             return False
-
 
 
 # CLOUDINARY
