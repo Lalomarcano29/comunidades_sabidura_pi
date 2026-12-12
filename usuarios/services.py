@@ -262,6 +262,7 @@ def sincronizar_sala_chat_actividad(actividad: Actividad) -> None:
                 "creador_firebase_uid": creador.firebase_uid,
                 "estado": actividad.estado,
                 "solo_lectura": solo_lectura,
+                "horario_fin": actividad.horario.fin,
                 "actualizado_en": fb_firestore.SERVER_TIMESTAMP,
             },
             merge=True,
