@@ -11,13 +11,20 @@ import {
   where,
 } from "firebase/firestore";
 import { Link, useParams } from "react-router-dom";
+import { ejecutarSolicitudAutenticada, ocultarMensajeChat } from "./api.js";
+import { useAuth } from "./context/useAuth.js";
 import { auth, db } from "./firebase.js";
 
 export default function ChatActividad() {
   const { id } = useParams();
+  const { obtenerTokenValido, renovarToken } = useAuth();
   const [estado, setEstado] = useState("cargando");
   const [consultaMensajes, setConsultaMensajes] = useState(null);
-  const [estadoSala, setEstadoSala] = useState(null);
+  const [sala, setSala] = useState(null);
+  const [moderacion, setModeracion] = useState(null);
+  const estadoSala = sala?.id === id ? sala.estado : null;
+  const puedeOcultar = sala?.id === id && sala.esOrganizador;
+  const moderacionActual = moderacion?.idSala === id ? moderacion : null;
   const [texto, setTexto] = useState("");
   const [enviando, setEnviando] = useState(false);
   const [errorEnvio, setErrorEnvio] = useState("");
@@ -37,7 +44,12 @@ export default function ChatActividad() {
       dejarDeEscucharSala = onSnapshot(
         doc(db, "actividades", id),
         (sala) => {
-          setEstadoSala(sala.exists() ? sala.data().estado : null);
+          const datos = sala.data();
+          setSala({
+            id,
+            estado: datos?.estado ?? null,
+            esOrganizador: datos?.creador_firebase_uid === usuario.uid,
+          });
           setEstado(sala.exists() ? "disponible" : "sin-sala");
         },
         (error) =>
@@ -83,6 +95,24 @@ export default function ChatActividad() {
       },
     );
   }, [estado, id]);
+  async function ocultarMensaje(mensajeId) {
+    if (!puedeOcultar || moderacionActual?.pendiente) return;
+    setModeracion({ idSala: id, mensajeId, pendiente: true });
+
+    try {
+      await ejecutarSolicitudAutenticada(
+        (token) => ocultarMensajeChat(token, id, mensajeId),
+        { obtenerTokenValido, renovarToken },
+      );
+      setModeracion({ idSala: id, aviso: "Mensaje ocultado." });
+    } catch (error) {
+      setModeracion({
+        idSala: id,
+        error: error.message || "No se pudo ocultar el mensaje.",
+      });
+    }
+  }
+
   async function enviarMensaje(evento) {
     evento.preventDefault();
 
@@ -147,6 +177,8 @@ export default function ChatActividad() {
         </p>
         {estado === "disponible" && (
           <section aria-label="Mensajes del chat">
+            {moderacionActual?.aviso && <p role="status">{moderacionActual.aviso}</p>}
+            {moderacionActual?.error && <p role="alert">{moderacionActual.error}</p>}
             {consultaMensajes?.idSala !== id ? (
               <p role="status">Cargando mensajes…</p>
             ) : consultaMensajes.error ? (
@@ -159,6 +191,18 @@ export default function ChatActividad() {
                   <li key={mensaje.id}>
                     <strong>{mensaje.autor_nombre}</strong>
                     <p>{mensaje.texto}</p>
+                    {puedeOcultar && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={Boolean(moderacionActual?.pendiente)}
+                        onClick={() => ocultarMensaje(mensaje.id)}
+                      >
+                        {moderacionActual?.mensajeId === mensaje.id
+                          ? "Ocultando…"
+                          : "Ocultar mensaje"}
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>
