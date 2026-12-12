@@ -177,6 +177,7 @@ def verificar_token(token: str) -> dict:
     except (ValueError, fb_auth.InvalidIdTokenError, FirebaseError) as exc:
         raise TokenFirebaseInvalido("Token de Firebase inválido o expirado.") from exc
 
+
 _FIREBASE_SIGNIN_URL = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword"
 
 
@@ -214,13 +215,12 @@ def iniciar_sesion_firebase(correo: str, password: str) -> dict:
     if resp.status_code == 400:
         if codigo.startswith("TOO_MANY_ATTEMPTS_TRY_LATER"):
             raise DemasiadosIntentos("Demasiados intentos.")
-        # EMAIL_NOT_FOUND, INVALID_PASSWORD, INVALID_LOGIN_CREDENTIALS, USER_DISABLED, etc.
-        # Se registra el código internamente pero NO se distingue hacia el cliente.
         logger.info("Login rechazado por Firebase: %s", codigo or "desconocido")
         raise CredencialesInvalidas("Credenciales inválidas.")
 
     logger.error("Respuesta inesperada de Firebase Auth (HTTP %s): %s", resp.status_code, codigo)
     raise ServicioAutenticacionNoDisponible("Servicio de autenticación no disponible.")
+
 
 def validar_token(token: str) -> bool:
     try:
@@ -252,6 +252,7 @@ def sincronizar_sala_chat_actividad(actividad: Actividad) -> None:
         solo_lectura = actividad.estado in (
             Actividad.Estado.BLOQUEADA,
             Actividad.Estado.CANCELADA,
+            Actividad.Estado.FINALIZADA,
         )
         _doc_actividad(actividad.pk).set(
             {
@@ -300,24 +301,32 @@ def crear_notificacion_usuario(
     mensaje: str,
     tipo: str = "general",
     metadata: dict | None = None,
-) -> None:
+) -> bool:
+    """Crea una notificación en Firestore con hasta 2 reintentos rápidos. Retorna True solo si se confirmó."""
     if not firebase_uid:
-        return
-    try:
-        _firestore().collection("usuarios_notificaciones").document(firebase_uid).collection(
-            "items"
-        ).add(
-            {
-                "titulo": titulo,
-                "mensaje": mensaje,
-                "tipo": tipo,
-                "leida": False,
-                "metadata": metadata or {},
-                "creado_en": fb_firestore.SERVER_TIMESTAMP,
-            }
-        )
-    except Exception:
-        logger.exception("No se pudo crear notificación en Firestore para uid %s", firebase_uid)
+        return False
+
+    payload = {
+        "titulo": titulo,
+        "mensaje": mensaje,
+        "tipo": tipo,
+        "leida": False,
+        "metadata": metadata or {},
+        "creado_en": fb_firestore.SERVER_TIMESTAMP,
+    }
+
+    for intento in range(3):
+        try:
+            _firestore().collection("usuarios_notificaciones").document(firebase_uid).collection(
+                "items"
+            ).add(payload)
+            return True
+        except Exception:
+            if intento < 2:
+                time.sleep(0.2 * (intento + 1))
+                continue
+            logger.exception("No se pudo crear notificación en Firestore para uid %s tras 3 intentos", firebase_uid)
+            return False
 
 
 # CLOUDINARY
@@ -375,11 +384,9 @@ def _subir_a_cloudinary(archivo, **opciones):
     try:
         return cloudinary.uploader.upload(archivo, **opciones)
     except cloudinary.exceptions.BadRequest as exc:
-        # 400 de Cloudinary: archivo rechazado (formato no permitido, imagen inválida...).
         logger.warning("Cloudinary rechazó el archivo: %s", exc)
         raise ArchivoInvalido("El servicio de imágenes rechazó el archivo. Verifica que sea válido.") from exc
     except Exception as exc:
-        # Credenciales, rate limit, 5xx, timeouts, red... no es culpa del usuario.
         logger.exception("Fallo al subir a Cloudinary")
         raise ErrorAlmacenamiento("No fue posible guardar el archivo. Intenta nuevamente más tarde.") from exc
 
@@ -408,7 +415,6 @@ def _validar_archivo(
     if tamano <= 0 or tamano > tamano_max:
         raise ArchivoInvalido("El tamaño del archivo no es válido o supera el máximo permitido.")
 
-    # El nombre y el Content-Type los controla el cliente: se verifica el contenido real.
     tipo_real = _detectar_tipo_real(archivo)
     if tipo_real is None or tipo_real not in tipos_mime:
         raise ArchivoInvalido("El contenido del archivo no corresponde a un formato permitido.")
@@ -488,7 +494,7 @@ def subir_documentos(archivos: dict, carpeta: str = "verificaciones") -> dict[st
     try:
         for campo, archivo in archivos.items():
             subidos[campo] = _enviar_documento(archivo, extensiones[campo], carpeta)
-    except ArchivoInvalido as exc:  # Cloudinary rechazó uno: se atribuye al campo
+    except ArchivoInvalido as exc:
         eliminar_documentos(subidos.values())
         raise ArchivosInvalidos({campo: str(exc)}) from exc
     except Exception:
@@ -542,7 +548,6 @@ def generar_url_firmada(documento: DocumentoPrivado, segundos: int = 300) -> str
 def _obtener_db_nativa():
     """Conexión cruda y directa a PyMongo, saltando todos los wrappers de Django."""
     db_settings = settings.DATABASES["default"]
-    # Nos conectamos explícitamente a la URI y seleccionamos el nombre de la BD
     cliente = MongoClient(db_settings["HOST"])
     return cliente[db_settings["NAME"]]
 
@@ -565,7 +570,7 @@ def crear_indices_nativos() -> None:
         [("ubicacion.geo_exacta", "2dsphere")],
         name="idx_act_geo_2dsphere",
     )
-    
+
     _coleccion_usuarios().create_index(
         [("verificacion_publicador.rut", 1)],
         name="uniq_usuario_rut",
@@ -607,7 +612,7 @@ def _devolver_cupo_atomico(actividad_id) -> bool:
             "$inc": {"cupos.disponible": 1},
             "$set": {"auditoria.actualizado_el": timezone.now()},
         },
-        return_document=True
+        return_document=True,
     )
     return resultado is not None
 
@@ -648,6 +653,22 @@ def _sincronizar_chat_seguro(accion, actividad_pk, firebase_uid: str) -> None:
             actividad_pk,
             firebase_uid,
         )
+
+
+def finalizar_actividades_vencidas() -> int:
+    """Marca como FINALIZADA las actividades publicadas cuyo horario.fin ya pasó y pone su chat en solo lectura."""
+    ahora = timezone.now()
+    vencidas = list(
+        Actividad.objects.filter(
+            estado=Actividad.Estado.PUBLICADA,
+            horario__fin__lte=ahora,
+        )
+    )
+    for actividad in vencidas:
+        actividad.estado = Actividad.Estado.FINALIZADA
+        actividad.save(update_fields=["estado", "auditoria"])
+        sincronizar_sala_chat_actividad(actividad)
+    return len(vencidas)
 
 
 def inscribir(usuario, actividad_id, ip_origen=None, dispositivo: str = "") -> Inscripcion:
@@ -767,14 +788,14 @@ def cancelar_inscripcion(usuario, actividad_id) -> Inscripcion:
             except Exception:
                 _coleccion_inscripciones().update_one(
                     {"_id": ObjectId(str(inscripcion.pk))},
-                    {"$set": {"estado": Inscripcion.Estado.CONFIRMADA.value, "fecha_cancelacion": None}}
+                    {"$set": {"estado": Inscripcion.Estado.CONFIRMADA.value, "fecha_cancelacion": None}},
                 )
                 logger.exception("Inconsistencia detectada y revertida al cancelar inscripción %s", inscripcion.pk)
                 raise ErrorServicio("Ocurrió un error al cancelar. Por favor, inténtalo nuevamente.")
 
             inscripcion.refresh_from_db()
             break
-            
+
         except ErrorServicio:
             raise
         except Exception as exc:
@@ -798,6 +819,7 @@ def cancelar_inscripcion(usuario, actividad_id) -> Inscripcion:
 
 
 _FIREBASE_OOB_URL = "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode"
+
 
 def enviar_correo_recuperacion(correo: str) -> None:
     api_key = getattr(settings, "FIREBASE_WEB_API_KEY", "")
@@ -832,34 +854,54 @@ def enviar_correo_recuperacion(correo: str) -> None:
 
 def procesar_cancelacion_actividad(actividad_id, por_moderacion: bool = False) -> int:
     """
-    Busca todas las inscripciones confirmadas de una actividad cancelada o bloqueada,
-    las pasa a estado 'cancelada' y notifica a los usuarios afectados.
-    Retorna la cantidad de usuarios notificados.
+    Cancela en lote todas las inscripciones confirmadas de una actividad cancelada o bloqueada
+    y notifica a los usuarios afectados.
+    Retorna la cantidad de notificaciones efectivamente confirmadas por Firestore.
     """
-    inscripciones_afectadas = Inscripcion.objects.filter(
-        actividad_id=actividad_id,
-        estado=Inscripcion.Estado.CONFIRMADA
-    ).select_related('usuario')
+    inscripciones_afectadas = list(
+        Inscripcion.objects.filter(
+            actividad_id=actividad_id,
+            estado=Inscripcion.Estado.CONFIRMADA,
+        ).select_related("usuario")
+    )
+    if not inscripciones_afectadas:
+        return 0
 
     ahora = timezone.now()
-    contador = 0
+    ids_afectados = [ObjectId(str(insc.pk)) for insc in inscripciones_afectadas]
 
+    _coleccion_inscripciones().update_many(
+        filter={
+            "_id": {"$in": ids_afectados},
+            "estado": Inscripcion.Estado.CONFIRMADA.value,
+        },
+        update={
+            "$set": {
+                "estado": Inscripcion.Estado.CANCELADA.value,
+                "fecha_cancelacion": ahora,
+            }
+        },
+    )
+
+    notificados = 0
     for inscripcion in inscripciones_afectadas:
-        inscripcion.estado = Inscripcion.Estado.CANCELADA
-        inscripcion.fecha_cancelacion = ahora
-        inscripcion.save(update_fields=['estado', 'fecha_cancelacion'])
-
         titulo_act = inscripcion.actividad_resumen.titulo
         if por_moderacion:
             titulo_notif = "Actividad bloqueada"
-            mensaje_notif = f"Lamentamos informarte que la actividad '{titulo_act}' ha sido suspendida por moderación."
+            mensaje_notif = (
+                f"Lamentamos informarte que la actividad '{titulo_act}' "
+                "ha sido suspendida por moderación."
+            )
             tipo_notif = "actividad_bloqueada"
         else:
             titulo_notif = "Actividad suspendida"
-            mensaje_notif = f"Lamentamos informarte que la actividad '{titulo_act}' ha sido cancelada por el organizador."
+            mensaje_notif = (
+                f"Lamentamos informarte que la actividad '{titulo_act}' "
+                "ha sido cancelada por el organizador."
+            )
             tipo_notif = "actividad_cancelada"
 
-        crear_notificacion_usuario(
+        if crear_notificacion_usuario(
             firebase_uid=inscripcion.usuario.firebase_uid,
             titulo=titulo_notif,
             mensaje=mensaje_notif,
@@ -868,13 +910,14 @@ def procesar_cancelacion_actividad(actividad_id, por_moderacion: bool = False) -
                 "actividad_id": str(actividad_id),
                 "inscripcion_id": str(inscripcion.pk),
             },
-        )
-        contador += 1
+        ):
+            notificados += 1
 
-    return contador
+    return notificados
 
 
 _FIREBASE_TOKEN_URL = "https://securetoken.googleapis.com/v1/token"
+
 
 def renovar_sesion_firebase(refresh_token: str) -> dict:
     """
@@ -899,7 +942,6 @@ def renovar_sesion_firebase(refresh_token: str) -> dict:
     if resp.status_code == 200:
         return resp.json()
 
-    # Si Firebase rechaza el refresh_token (inválido, revocado o expirado)
     if resp.status_code in (400, 401, 403):
         raise TokenFirebaseInvalido("El refresh token es inválido o ha sido revocado.")
 
@@ -926,12 +968,6 @@ def crear_reporte(
 ) -> Reporte:
     """
     Crea un reporte en estado 'pendiente'.
-
-    - `reportante` es siempre el usuario autenticado (nunca viene del cuerpo).
-    - `motivos`: lista de TaxonomiaRef ya validados contra la taxonomía 'motivo_reporte'.
-    - `elemento_id` ya viene validado como ObjectId para actividad/usuario;
-      `actividad_id` (ObjectId) es obligatorio para mensaje_chat.
-    - Para mensaje_chat copia el texto desde Firestore en `snapshot_contenido`.
     """
     Tipo = ObjetivoReporte.Tipo
     elemento_id = str(elemento_id)
@@ -966,7 +1002,6 @@ def crear_reporte(
     else:
         raise ErrorServicio("Tipo de reporte no soportado.")
 
-    # Misma fórmula que Reporte.save(): reportante:tipo:elemento
     huella = f"{reportante.pk}:{tipo}:{elemento_id}"
     if Reporte.objects.filter(huella=huella).exists():
         raise ReporteDuplicado("Ya reportaste este contenido")
@@ -987,10 +1022,8 @@ def crear_reporte(
     try:
         reporte.save()
     except (IntegrityError, DuplicateKeyError) as exc:
-        # Carrera: dos peticiones simultáneas pasaron el chequeo previo.
         raise ReporteDuplicado("Ya reportaste este contenido") from exc
     except DjangoValidationError as exc:
-        # full_clean() valida la unicidad de `huella` antes de insertar.
         if hasattr(exc, "error_dict") and "huella" in exc.error_dict:
             raise ReporteDuplicado("Ya reportaste este contenido") from exc
         raise
@@ -1107,7 +1140,7 @@ def resolver_reporte(
         try:
             bloquear_actividad(elem_id, admin, motivo)
         except ActividadYaBloqueada:
-            pass  # Si ya estaba bloqueada por otro reporte, permitimos cerrar este reporte.
+            pass
 
     elif accion == ResolucionAdmin.Accion.CUENTA_SUSPENDIDA:
         if tipo_obj != ObjetivoReporte.Tipo.USUARIO:
@@ -1117,7 +1150,6 @@ def resolver_reporte(
         suspender_cuenta(elem_id, admin)
 
     elif accion == ResolucionAdmin.Accion.ADVERTENCIA:
-        # Si el objetivo es un usuario o una actividad, notificamos al usuario involucrado
         uid_destino = None
         if tipo_obj == ObjetivoReporte.Tipo.USUARIO:
             u = Usuario.objects.filter(pk=ObjectId(elem_id)).only("firebase_uid").first()
