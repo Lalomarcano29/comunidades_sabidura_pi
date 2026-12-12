@@ -1250,3 +1250,22 @@ dialog::backdrop {
   outline: 2px solid #07532c;
   outline-offset: -2px;
 }
+
+.dialogo-reporte {
+  width: min(24rem, calc(100% - 2rem));
+  box-sizing: border-box;
+  padding: 1rem;
+  border: 1px solid #cad8d1;
+  border-radius: 0.75rem;
+  background: #fff;
+  color: #1b2d25;
+}
+
+.dialogo-reporte h2 {
+  margin: 0 0 0.75rem;
+  color: #123f30;
+}
+.perfil-organizador-resumen {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
