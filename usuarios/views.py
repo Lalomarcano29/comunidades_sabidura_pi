@@ -1747,6 +1747,25 @@ class AdminUsuarioListView(APIView):
         )
 
 
+class AdminUsuarioPerfilView(APIView):
+    permission_classes = [IsAuthenticated, EsAdmin]
+
+    def get(self, request, usuario_id):
+        try:
+            oid = ObjectId(str(usuario_id))
+        except (InvalidId, TypeError):
+            return Response({"detail": "ID de usuario inválido."}, status=status.HTTP_400_BAD_REQUEST)
+
+        usuario = Usuario.objects.filter(pk=oid).only("nombre_mostrar", "tipo_cuenta").first()
+        if usuario is None:
+            return Response({"detail": "Usuario no encontrado."}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response({
+            "nombre_mostrar": usuario.nombre_mostrar,
+            "tipo_cuenta": usuario.get_tipo_cuenta_display(),
+        })
+
+
 class AdminUsuarioDesactivarView(APIView):
     permission_classes = [IsAuthenticated, EsAdmin]
 
