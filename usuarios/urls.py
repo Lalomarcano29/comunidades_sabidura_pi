@@ -10,6 +10,7 @@ from usuarios.views import (
     HabilidadesPerfilView,
     LoginView,
     PerfilDetalleView,
+    CorreoPerfilDisponibleView,
     PerfilFotoView,
     RegistroUsuarioView,
     RecuperarPasswordView,
@@ -54,6 +55,7 @@ urlpatterns = [
     
     # Perfil
     path("perfil/", PerfilDetalleView.as_view(), name="perfil-detalle"),
+    path("perfil/correo/disponibilidad/", CorreoPerfilDisponibleView.as_view(), name="perfil-correo-disponibilidad"),
     path("perfil/foto/", PerfilFotoView.as_view(), name="perfil-foto"),
     path("perfil/habilidades/", HabilidadesPerfilView.as_view(), name="perfil-habilidades"),
 

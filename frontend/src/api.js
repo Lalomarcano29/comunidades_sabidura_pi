@@ -275,6 +275,22 @@ export async function actualizarMiPerfil(credencial, cambios) {
   return respuesta.json();
 }
 
+export async function comprobarCorreoPerfil(credencial, correo) {
+  const token = await resolverBearer(credencial);
+  const respuesta = await fetch(urlApi("/api/perfil/correo/disponibilidad/"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ correo }),
+  });
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+}
+
 export async function actualizarFotoPerfil(credencial, archivo) {
   const token = await resolverBearer(credencial);
   const datos = new FormData();

@@ -1,3 +1,5 @@
+import re
+
 from bson import ObjectId
 from rest_framework import serializers
 import cloudinary.utils
@@ -133,14 +135,43 @@ class DatosEntidadSerializer(serializers.Serializer):
     razon_social = serializers.CharField(max_length=200)
     fecha_creacion = serializers.DateField()
 
+def validar_telefono_disponible(telefono, usuario=None):
+    if not telefono:
+        return telefono
+
+    coincidencias = Usuario.objects.filter(telefono=telefono)
+    if usuario is not None:
+        coincidencias = coincidencias.exclude(pk=usuario.pk)
+    if coincidencias.exists():
+        raise serializers.ValidationError("Ese teléfono ya está asociado a otra cuenta.")
+    return telefono
+
+
 class RegistroUsuarioSerializer(serializers.Serializer):
     tipo_cuenta = serializers.ChoiceField(choices=Usuario.TipoCuenta.choices)
     nombre_mostrar = serializers.CharField(max_length=100)
     biografia = serializers.CharField(required=False, allow_blank=True, default="")
-    telefono = serializers.CharField(max_length=20, required=False, allow_blank=True, default="")
+    telefono = serializers.CharField(
+        max_length=20,
+        required=False,
+        allow_blank=True,
+        default="",
+        trim_whitespace=False,
+    )
     datos_persona = DatosPersonaSerializer(required=False, allow_null=True)
     datos_entidad = DatosEntidadSerializer(required=False, allow_null=True)
     acepta_privacidad = serializers.BooleanField(required=True, write_only=True)
+
+    def validate_telefono(self, value):
+        if not value:
+            return ""
+
+        if re.fullmatch(r"\+56\(9\) [0-9]{8}", value) is None:
+            raise serializers.ValidationError(
+                "Ingresa el teléfono con el formato +56(9) XXXXXXXX."
+            )
+
+        return validar_telefono_disponible(normalizar_telefono_cl(value))
 
     def validate(self, attrs):
         if not attrs.get("acepta_privacidad"):
@@ -172,6 +203,7 @@ class PerfilConsultaSerializer(serializers.ModelSerializer):
             "nombre_mostrar",
             "foto_perfil",
             "biografia",
+            "comuna",
             "telefono",
             "datos_persona",
             "datos_entidad",
@@ -205,6 +237,7 @@ class PerfilConsultaSerializer(serializers.ModelSerializer):
         }
 
 class PerfilUpdateSerializer(serializers.Serializer):
+    comuna = serializers.CharField(max_length=100, required=False, allow_blank=True)
     nombre_mostrar = serializers.CharField(max_length=100, required=False)
     biografia = serializers.CharField(required=False, allow_blank=True)
     telefono = serializers.CharField(max_length=20, required=False, allow_blank=True)
@@ -226,7 +259,7 @@ class PerfilUpdateSerializer(serializers.Serializer):
             validar_telefono_cl(normalizado)
         except DjangoValidationError as exc:
             raise serializers.ValidationError(exc.messages) from exc
-        return normalizado
+        return validar_telefono_disponible(normalizado, self.instance)
 
     def validate_fecha_nacimiento(self, value):
         try:
@@ -236,6 +269,19 @@ class PerfilUpdateSerializer(serializers.Serializer):
         except DjangoValidationError as exc:
             raise serializers.ValidationError(exc.messages)
         return value
+
+class CorreoPerfilSerializer(serializers.Serializer):
+    correo = serializers.EmailField()
+
+    def validate_correo(self, value):
+        correo = value.strip().lower()
+        usuario = self.context["request"].user
+        if correo == usuario.correo:
+            raise serializers.ValidationError("Ingresa un correo distinto al actual.")
+        if Usuario.objects.filter(correo=correo).exclude(pk=usuario.pk).exists():
+            raise serializers.ValidationError("Ese correo ya está asociado a otra cuenta.")
+        return correo
+
 
 class HabilidadesUpdateSerializer(serializers.Serializer):
     habilidades = TaxonomiaRefSerializer(many=True, max_length=MAX_HABILIDADES_USUARIO,)

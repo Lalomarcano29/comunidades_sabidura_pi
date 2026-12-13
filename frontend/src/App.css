@@ -413,7 +413,13 @@
   gap: 8px;
 }
 
-.inicio-sesion .inicio-sesion__clave button {
+.registro-pagina .inicio-sesion__clave {
+  grid-template-columns: minmax(0, 1fr) 5.5rem;
+}
+
+
+.inicio-sesion .inicio-sesion__clave button,
+.registro-pagina .inicio-sesion__clave button {
   border-radius: 12px;
 }
 
@@ -557,6 +563,7 @@
 }
 
 .registro-pagina .form-field > input,
+.registro-pagina .inicio-sesion__clave > input,
 .registro-pagina form > button {
   box-sizing: border-box;
   width: 100%;
@@ -572,7 +579,8 @@
   letter-spacing: normal;
 }
 
-.registro-pagina .form-field > input[aria-invalid="true"] {
+.registro-pagina .form-field > input[aria-invalid="true"],
+.registro-pagina .inicio-sesion__clave > input[aria-invalid="true"] {
   border-color: #8a2630;
 }
 
@@ -1004,6 +1012,12 @@
   color: #172526;
 }
 
+.perfil-pagina .credenciales-perfil__clave {
+  grid-template-columns: minmax(0, 1fr) 6rem;
+}
+
+.perfil-pagina .credenciales-perfil__clave > input,
+.perfil-pagina .form-field > input[type="email"],
 .perfil-pagina .form-field > input[type="text"],
 .perfil-pagina .form-field > input[type="tel"],
 .perfil-pagina .form-field > input[type="date"],

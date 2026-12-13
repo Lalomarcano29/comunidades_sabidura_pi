@@ -349,6 +349,7 @@ class Usuario(models.Model):
     rol = models.CharField(max_length=12, choices=Rol.choices, default=Rol.CLIENTE)
     nombre_mostrar = models.CharField(max_length=100, validators=[validar_nombre_mostrar])
     biografia = models.TextField(blank=True)
+    comuna = models.CharField(max_length=100, blank=True, default="")
     telefono = models.CharField(max_length=20, blank=True, validators=[validar_telefono_cl])
 
     foto_perfil = EmbeddedModelField(Imagen, null=True, blank=True, default=None)

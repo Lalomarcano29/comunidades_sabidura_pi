@@ -4,13 +4,19 @@ import { auth } from "./firebase.js";
 import { registrarPerfil } from "./api.js";
 import marcaPersonas from "./assets/marca-personas.svg";
 import marcaCentro from "./assets/marca-centro.svg";
-export default function Registro({onVolver, tokenInicial = null, correoInicial = ""}) {
+export default function Registro({
+  onVolver,
+  tokenInicial = null,
+  correoInicial = "",
+}) {
   const [erroresRegistro, setErroresRegistro] = useState({});
   const [mensaje, setMensaje] = useState("");
   const [enviando, setEnviando] = useState(false);
   const [usuarioPendiente, setUsuarioPendiente] = useState(null);
   const [completado, setCompletado] = useState(false);
   const [tipoCuenta, setTipoCuenta] = useState("persona");
+  const [mostrarContrasena, setMostrarContrasena] = useState(false);
+  const [mostrarRepeticion, setMostrarRepeticion] = useState(false);
   const avisoPrivacidadRef = useRef(null);
 
   function textoError(valor) {
@@ -44,6 +50,47 @@ export default function Registro({onVolver, tokenInicial = null, correoInicial =
       return;
     }
     const correo = datos.get("correo").trim();
+    const telefono = String(datos.get("telefono") ?? "");
+    const contrasena = String(datos.get("contrasena") ?? "");
+    const repetirContrasena = String(datos.get("repetirContrasena") ?? "");
+    const errores = {};
+
+    if (telefono && !/^\+56\(9\) [0-9]{8}$/.test(telefono)) {
+      errores.telefono = "Ingresa el teléfono con el formato +56(9) XXXXXXXX.";
+    }
+
+    if (!tokenInicial && !usuarioPendiente) {
+      const repetirCorreo = String(datos.get("repetirCorreo") ?? "").trim();
+
+      if (correo.toLowerCase() !== repetirCorreo.toLowerCase()) {
+        errores.repetirCorreo = "Los correos electrónicos deben coincidir.";
+      }
+
+      const especiales = "^$*.[]{}()?\"!@#%&/\\,><':;|_~`-";
+      const requisitos = [];
+
+      if (contrasena.length < 8 || contrasena.length > 4096) {
+        requisitos.push("entre 8 y 12 caracteres");
+      }
+      if (!/[A-Z]/.test(contrasena)) requisitos.push("una mayúscula");
+      if (!/[a-z]/.test(contrasena)) requisitos.push("una minúscula");
+      if (!/[0-9]/.test(contrasena)) requisitos.push("un número");
+      if (![...contrasena].some((caracter) => especiales.includes(caracter))) {
+        requisitos.push("un carácter especial");
+      }
+
+      if (requisitos.length) {
+        errores.contrasena = `La contraseña debe incluir ${requisitos.join(", ")}.`;
+      }
+      if (contrasena !== repetirContrasena) {
+        errores.repetirContrasena = "Las contraseñas deben coincidir.";
+      }
+    }
+
+    if (Object.keys(errores).length) {
+      setErroresRegistro(errores);
+      return;
+    }
     const hoy = new Date();
     let datosPerfil;
 
@@ -142,7 +189,7 @@ export default function Registro({onVolver, tokenInicial = null, correoInicial =
           const resultado = await createUserWithEmailAndPassword(
             auth,
             correo,
-            datos.get("contrasena"),
+            contrasena,
           );
           usuario = resultado.user;
           setUsuarioPendiente(usuario);
@@ -153,7 +200,7 @@ export default function Registro({onVolver, tokenInicial = null, correoInicial =
       await registrarPerfil(credencialRegistro, {
         ...datosPerfil,
         correo,
-        telefono: datos.get("telefono").trim(),
+        telefono,
         acepta_privacidad: true,
       });
 
@@ -166,6 +213,9 @@ export default function Registro({onVolver, tokenInicial = null, correoInicial =
     } catch (error) {
       if (usuario) {
         const respuesta = error.datos ?? {};
+        if (respuesta.reiniciar_alta) {
+          setUsuarioPendiente(null);
+        }
         const persona = respuesta.datos_persona;
         const entidad = respuesta.datos_entidad;
 
@@ -358,7 +408,8 @@ export default function Registro({onVolver, tokenInicial = null, correoInicial =
               name="telefono"
               type="tel"
               autoComplete="tel"
-              maxLength={20}
+              maxLength={15}
+              placeholder="+56(9) XXXXXXXX"
               {...atributosError("telefono")}
             />
             {mostrarError("telefono")}
@@ -369,24 +420,100 @@ export default function Registro({onVolver, tokenInicial = null, correoInicial =
               id="registro-correo"
               name="correo"
               type="email"
-              autoComplete="email"
-              defaultValue={correoInicial}
+              autoComplete="off"
+              placeholder="nombre@correo.cl"
+              defaultValue={tokenInicial ? correoInicial : ""}
               required
               {...atributosError("correo")}
             />
             {mostrarError("correo")}
           </div>
 
-          <div className="form-field">
-            <label htmlFor="registro-clave">Contraseña</label>
-            <input
-              id="registro-clave"
-              name="contrasena"
-              type="password"
-              autoComplete="new-password"
-              required
-            />
-          </div>
+          {!tokenInicial && !usuarioPendiente && (
+            <div className="form-field">
+              <label htmlFor="registro-repetir-correo">
+                Repetir correo electrónico
+              </label>
+              <input
+                id="registro-repetir-correo"
+                name="repetirCorreo"
+                type="email"
+                autoComplete="off"
+                placeholder="nombre@correo.cl"
+                required
+                {...atributosError("repetirCorreo")}
+              />
+              {mostrarError("repetirCorreo")}
+            </div>
+          )}
+
+          {!tokenInicial && !usuarioPendiente && (
+            <>
+              <div className="form-field">
+                <label htmlFor="registro-clave">Contraseña</label>
+                <div className="inicio-sesion__clave">
+                  <input
+                    id="registro-clave"
+                    name="contrasena"
+                    type={mostrarContrasena ? "text" : "password"}
+                    autoComplete="new-password"
+                    maxLength={12}
+                    required
+                    aria-describedby={
+                      erroresRegistro.contrasena
+                        ? "ayuda-contrasena error-contrasena"
+                        : "ayuda-contrasena"
+                    }
+                    aria-invalid={Boolean(erroresRegistro.contrasena)}
+                  />
+                  <button
+                    type="button"
+                    aria-controls="registro-clave"
+                    aria-label={
+                      mostrarContrasena
+                        ? "Ocultar contraseña"
+                        : "Mostrar contraseña"
+                    }
+                    onClick={() => setMostrarContrasena((visible) => !visible)}
+                  >
+                    {mostrarContrasena ? "Ocultar" : "Mostrar"}
+                  </button>
+                </div>
+                <small id="ayuda-contrasena">
+                  Usa entre 8 y 12 caracteres e incluye una mayúscula, una
+                  minúscula, un número y un carácter especial.
+                </small>
+                {mostrarError("contrasena")}
+              </div>
+              <div className="form-field">
+                <label htmlFor="registro-repetir-clave">Repetir contraseña</label>
+                <div className="inicio-sesion__clave">
+                  <input
+                    id="registro-repetir-clave"
+                    name="repetirContrasena"
+                    type={mostrarRepeticion ? "text" : "password"}
+                    autoComplete="new-password"
+                    maxLength={12}
+                    required
+                    {...atributosError("repetirContrasena")}
+                  />
+                  <button
+                    type="button"
+                    aria-controls="registro-repetir-clave"
+                    aria-label={
+                      mostrarRepeticion
+                        ? "Ocultar confirmación de contraseña"
+                        : "Mostrar confirmación de contraseña"
+                    }
+                    onClick={() => setMostrarRepeticion((visible) => !visible)}
+                  >
+                    {mostrarRepeticion ? "Ocultar" : "Mostrar"}
+                  </button>
+                </div>
+                {mostrarError("repetirContrasena")}
+              </div>
+            </>
+          )}
 
           <div className="form-field">
             <label htmlFor="registro-privacidad">
@@ -407,13 +534,13 @@ export default function Registro({onVolver, tokenInicial = null, correoInicial =
             </label>
             {mostrarError("acepta_privacidad")}
             <button
-            type="button"
-            className="registro-pagina__enlace-aviso"
-            aria-haspopup="dialog"
-            onClick={() => avisoPrivacidadRef.current?.showModal()}
-          >
-            Leer el aviso de privacidad
-          </button>
+              type="button"
+              className="registro-pagina__enlace-aviso"
+              aria-haspopup="dialog"
+              onClick={() => avisoPrivacidadRef.current?.showModal()}
+            >
+              Leer el aviso de privacidad
+            </button>
           </div>
 
           <button
@@ -440,11 +567,11 @@ export default function Registro({onVolver, tokenInicial = null, correoInicial =
           </button>
         </form>
         <dialog
-        id="aviso-privacidad"
-        ref={avisoPrivacidadRef}
-        aria-labelledby="titulo-aviso"
+          id="aviso-privacidad"
+          ref={avisoPrivacidadRef}
+          aria-labelledby="titulo-aviso"
         >
-                    <header className="registro-pagina__cabecera-aviso">
+          <header className="registro-pagina__cabecera-aviso">
             <h2 id="titulo-aviso">Aviso de privacidad</h2>
             <button
               type="button"
