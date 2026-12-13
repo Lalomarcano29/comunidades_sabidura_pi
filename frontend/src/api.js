@@ -58,6 +58,18 @@ export async function ejecutarSolicitudAutenticada(
   }
 }
 
+export async function ocultarMensajeChat(credencial, actividadId, mensajeId) {
+  const token = await resolverBearer(credencial);
+  const actividad = encodeURIComponent(actividadId);
+  const mensaje = encodeURIComponent(mensajeId);
+  const respuesta = await fetch(
+    urlApi(`/api/actividades/${actividad}/chat/mensajes/${mensaje}/ocultar/`),
+    { method: "POST", headers: { Authorization: `Bearer ${token}` } },
+  );
+
+  if (!respuesta.ok) throw await leerErrorDjango(respuesta);
+}
+
 export async function listarMisInscripciones(credencial) {
   const token = await resolverBearer(credencial);
 

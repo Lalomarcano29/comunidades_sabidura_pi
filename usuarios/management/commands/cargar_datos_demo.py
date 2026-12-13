@@ -7,7 +7,7 @@ from datetime import date, timedelta
 
 from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.core.management import BaseCommand, CommandError, call_command, get_commands
+from django.core.management import BaseCommand, CommandError
 from django.utils import timezone
 from django.utils.text import slugify
 from firebase_admin import auth as fb_auth
@@ -39,6 +39,7 @@ from usuarios.services import (
     subir_imagen,
 )
 
+DOMINIOS_DEMO_PERMITIDOS = ("@demo.cl", "@sabiduria.cl")
 
 TAXONOMIAS_SEED = {
     Taxonomia.Tipo.CATEGORIA: [
@@ -168,11 +169,17 @@ class Command(BaseCommand):
             action="store_true",
             help="Omite la subida de archivos a Cloudinary si aún no están configuradas sus credenciales.",
         )
+        parser.add_argument(
+            "--reset-passwords",
+            action="store_true",
+            help="Sobrescribe las contraseñas en Firebase Auth para cuentas demo ya existentes.",
+        )
 
     def handle(self, *args, **options):
-        self._validar_entorno_no_test()
+        self._validar_entorno_demo()
 
         recrear_media = options["recrear_media"]
+        reset_passwords = options["reset_passwords"]
         usar_cloudinary = not options["omitir_cloudinary"] and bool(
             getattr(settings, "CLOUDINARY_CLOUD_NAME", "")
             and getattr(settings, "CLOUDINARY_API_KEY", "")
@@ -195,6 +202,7 @@ class Command(BaseCommand):
         usuarios, credenciales_generadas = self._cargar_usuarios(
             usar_cloudinary=usar_cloudinary,
             recrear_media=recrear_media,
+            reset_passwords=reset_passwords,
         )
         total_actividades = self._cargar_actividades(
             taxonomias=taxonomias,
@@ -213,7 +221,7 @@ class Command(BaseCommand):
             )
         )
 
-    def _validar_entorno_no_test(self):
+    def _validar_entorno_demo(self):
         db_name = str(settings.DATABASES.get("default", {}).get("NAME", "")).lower()
         ejecutando_tests = (
             "test" in db_name
@@ -227,6 +235,17 @@ class Command(BaseCommand):
                 "Este comando solo puede ejecutarse contra la base de datos de demo."
             )
 
+        permitido_por_env = os.environ.get("ALLOW_DEMO_SEED", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        if not settings.DEBUG and not permitido_por_env:
+            raise CommandError(
+                "Operación abortada: este comando está restringido a desarrollo/demo. "
+                "Ejecútalo con DJANGO_DEBUG=True o define ALLOW_DEMO_SEED=true explícitamente."
+            )
+
     def _password_usuario(self, env_key: str) -> str:
         valor = (os.environ.get(env_key) or "").strip()
         if valor:
@@ -235,19 +254,28 @@ class Command(BaseCommand):
             return valor
         return f"Demo.{secrets.token_urlsafe(9)}!"
 
-    def _obtener_o_crear_firebase_uid(self, correo: str, password: str, nombre_mostrar: str) -> str:
+    def _obtener_o_crear_firebase_uid(
+        self,
+        correo: str,
+        password: str,
+        nombre_mostrar: str,
+        reset_passwords: bool = False,
+    ) -> tuple[str, bool]:
+        """Retorna (uid, password_aplicada). No sobrescribe contraseñas existentes salvo --reset-passwords."""
         app = _firebase_app()
         try:
             fb_user = fb_auth.get_user_by_email(correo, app=app)
-            fb_auth.update_user(
-                fb_user.uid,
-                password=password,
-                display_name=nombre_mostrar,
-                email_verified=True,
-                disabled=False,
-                app=app,
-            )
-            return fb_user.uid
+            if reset_passwords:
+                fb_auth.update_user(
+                    fb_user.uid,
+                    password=password,
+                    display_name=nombre_mostrar,
+                    email_verified=True,
+                    disabled=False,
+                    app=app,
+                )
+                return fb_user.uid, True
+            return fb_user.uid, False
         except fb_auth.UserNotFoundError:
             fb_user = fb_auth.create_user(
                 email=correo,
@@ -256,7 +284,7 @@ class Command(BaseCommand):
                 email_verified=True,
                 app=app,
             )
-            return fb_user.uid
+            return fb_user.uid, True
 
     def _subir_avatar_si_falta(
         self, usuario: Usuario, color: tuple[int, int, int], usar_cloudinary: bool, recrear_media: bool
@@ -354,26 +382,22 @@ class Command(BaseCommand):
         self,
         usar_cloudinary: bool,
         recrear_media: bool,
+        reset_passwords: bool,
         credenciales: list[dict],
     ) -> Usuario:
         correo_admin = os.environ.get("DEMO_ADMIN_EMAIL", "admin.demo@sabiduria.cl").strip().lower()
+        if not correo_admin.endswith(DOMINIOS_DEMO_PERMITIDOS):
+            raise CommandError(
+                f"DEMO_ADMIN_EMAIL ('{correo_admin}') debe pertenecer a un dominio demo permitido "
+                f"{DOMINIOS_DEMO_PERMITIDOS} para evitar modificar cuentas reales."
+            )
+
         pass_admin = self._password_usuario("DEMO_PASS_ADMIN")
         nombre_admin = "Carlos Mendoza (Admin)"
 
-        if "crear_admin" in get_commands():
-            for kwargs in (
-                {"correo": correo_admin, "password": pass_admin},
-                {"email": correo_admin, "password": pass_admin},
-            ):
-                try:
-                    call_command("crear_admin", **kwargs)
-                    break
-                except TypeError:
-                    continue
-                except Exception:
-                    break
-
-        uid_admin = self._obtener_o_crear_firebase_uid(correo_admin, pass_admin, nombre_admin)
+        uid_admin, pass_aplicada = self._obtener_o_crear_firebase_uid(
+            correo_admin, pass_admin, nombre_admin, reset_passwords=reset_passwords
+        )
         admin = Usuario.objects.filter(correo=correo_admin).first() or Usuario(
             firebase_uid=uid_admin,
             correo=correo_admin,
@@ -398,7 +422,7 @@ class Command(BaseCommand):
             {
                 "perfil": "Admin",
                 "correo": correo_admin,
-                "password": pass_admin,
+                "password": pass_admin if pass_aplicada else "(sin cambios - cuenta ya existía)",
                 "env_var": "DEMO_PASS_ADMIN",
                 "rol": admin.rol,
             }
@@ -409,9 +433,10 @@ class Command(BaseCommand):
         self,
         usar_cloudinary: bool,
         recrear_media: bool,
+        reset_passwords: bool,
     ) -> tuple[dict[str, Usuario], list[dict]]:
         credenciales: list[dict] = []
-        admin = self._cargar_admin(usar_cloudinary, recrear_media, credenciales)
+        admin = self._cargar_admin(usar_cloudinary, recrear_media, reset_passwords, credenciales)
         usuarios: dict[str, Usuario] = {"admin": admin}
 
         habilidades_db = list(Taxonomia.objects.filter(tipo=Taxonomia.Tipo.HABILIDAD, activa=True))
@@ -496,7 +521,9 @@ class Command(BaseCommand):
 
         for cfg in personas_cfg:
             password = self._password_usuario(cfg["env_var"])
-            uid = self._obtener_o_crear_firebase_uid(cfg["correo"], password, cfg["nombre_mostrar"])
+            uid, pass_aplicada = self._obtener_o_crear_firebase_uid(
+                cfg["correo"], password, cfg["nombre_mostrar"], reset_passwords=reset_passwords
+            )
             usr = Usuario.objects.filter(correo=cfg["correo"]).first() or Usuario(
                 firebase_uid=uid,
                 correo=cfg["correo"],
@@ -538,7 +565,7 @@ class Command(BaseCommand):
                 {
                     "perfil": cfg["perfil"],
                     "correo": cfg["correo"],
-                    "password": password,
+                    "password": password if pass_aplicada else "(sin cambios - cuenta ya existía)",
                     "env_var": cfg["env_var"],
                     "rol": usr.rol,
                 }
@@ -548,7 +575,9 @@ class Command(BaseCommand):
         correo_emp = "contacto@talleresraices.cl"
         pass_emp = self._password_usuario("DEMO_PASS_EMPRESA")
         nombre_emp = "Talleres Raíces SpA"
-        uid_emp = self._obtener_o_crear_firebase_uid(correo_emp, pass_emp, nombre_emp)
+        uid_emp, pass_emp_aplicada = self._obtener_o_crear_firebase_uid(
+            correo_emp, pass_emp, nombre_emp, reset_passwords=reset_passwords
+        )
         empresa = Usuario.objects.filter(correo=correo_emp).first() or Usuario(
             firebase_uid=uid_emp,
             correo=correo_emp,
@@ -583,7 +612,7 @@ class Command(BaseCommand):
             {
                 "perfil": "Empresa aprobada (Publicadora)",
                 "correo": correo_emp,
-                "password": pass_emp,
+                "password": pass_emp if pass_emp_aplicada else "(sin cambios - cuenta ya existía)",
                 "env_var": "DEMO_PASS_EMPRESA",
                 "rol": empresa.rol,
             }
@@ -593,7 +622,9 @@ class Command(BaseCommand):
         correo_inst = "vinculacion@fundacionpuente.cl"
         pass_inst = self._password_usuario("DEMO_PASS_INSTITUCION")
         nombre_inst = "Fundación Puente Mayor"
-        uid_inst = self._obtener_o_crear_firebase_uid(correo_inst, pass_inst, nombre_inst)
+        uid_inst, pass_inst_aplicada = self._obtener_o_crear_firebase_uid(
+            correo_inst, pass_inst, nombre_inst, reset_passwords=reset_passwords
+        )
         institucion = Usuario.objects.filter(correo=correo_inst).first() or Usuario(
             firebase_uid=uid_inst,
             correo=correo_inst,
@@ -625,7 +656,7 @@ class Command(BaseCommand):
             {
                 "perfil": "Institución pendiente (Lista para aprobar)",
                 "correo": correo_inst,
-                "password": pass_inst,
+                "password": pass_inst if pass_inst_aplicada else "(sin cambios - cuenta ya existía)",
                 "env_var": "DEMO_PASS_INSTITUCION",
                 "rol": institucion.rol,
             }
@@ -655,7 +686,6 @@ class Command(BaseCommand):
         empresa = usuarios["empresa_aprobada"]
 
         actividades_cfg = [
-            # 1. Actividad con 1 SOLO CUPO (para demostrar concurrencia en la demo)
             {
                 "titulo": "Taller Exclusivo de Tejido a Telar Mapuche (Último Cupo)",
                 "descripcion": "Sesión práctica de urdimbre y simbología textil tradicional con materiales incluidos.",
@@ -674,7 +704,6 @@ class Command(BaseCommand):
                 "coords": [-70.6152, -33.4288],
                 "color": (165, 80, 65),
             },
-            # 2. Actividad SIN CUPOS (para demostrar estado agotado / HTTP 409)
             {
                 "titulo": "Cocina Chilena Patrimonial: Empanadas y Pebre (Cupos Agotados)",
                 "descripcion": "Preparación paso a paso de masa tradicional y horneado comunitario.",
