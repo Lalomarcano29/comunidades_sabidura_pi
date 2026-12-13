@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   actualizarActividad,
+  bloquearActividadAdmin,
   buscarActividadesCercanas,
   cancelarInscripcionActividad,
   ejecutarSolicitudAutenticada,
@@ -486,6 +487,48 @@ export default function Actividades({
     }
   }
 
+  async function manejarBloquearActividad(evento, actividad) {
+    evento.preventDefault();
+
+    if (perfil?.rol !== "admin" || actividad?.estado !== "publicada" || actividadEnProcesoId) {
+      return;
+    }
+
+    const motivo = String(new FormData(evento.currentTarget).get("motivo") ?? "").trim();
+    if (motivo.length < 5 || motivo.length > 1000) {
+      setErrorAccion(true);
+      setMensajeAccion("Escribe un motivo de entre 5 y 1.000 caracteres.");
+      return;
+    }
+
+    if (!window.confirm("¿Confirmas bloquear esta actividad? Su chat quedará en solo lectura.")) {
+      return;
+    }
+
+    const id = String(actividad.id);
+    setActividadEnProcesoId(id);
+    setErrorAccion(false);
+    setMensajeAccion("");
+
+    try {
+      const actualizada = await ejecutarConAuth((token) =>
+        bloquearActividadAdmin(token, id, motivo),
+      );
+      setDetalleInscripcion((anterior) =>
+        String(anterior?.id) === id ? { ...anterior, ...actualizada } : anterior,
+      );
+      setActividades((anteriores) =>
+        anteriores.filter((item) => String(item.id) !== id),
+      );
+      setMensajeAccion("Actividad bloqueada.");
+    } catch (error) {
+      setErrorAccion(true);
+      setMensajeAccion(error.message || "No se pudo bloquear la actividad.");
+    } finally {
+      setActividadEnProcesoId(null);
+    }
+  }
+
   async function manejarCancelarActividad(actividad) {
     if (!actividad?.id || actividadEnProcesoId) return;
 
@@ -881,6 +924,10 @@ export default function Actividades({
   }
 
   function renderControlesInscripcion(act) {
+    if (act.estado === "bloqueada") {
+      return <p role="status">Esta actividad está bloqueada.</p>;
+    }
+
     const idStr = String(act.id);
     const yaInscrito = inscritasIds.includes(idStr);
     const esCreador =
@@ -1215,6 +1262,27 @@ export default function Actividades({
             </section>
 
             {renderControlesInscripcion(actividadDetalle)}
+
+            {perfil?.rol === "admin" && actividadDetalle.estado === "publicada" && (
+              <details key={actividadDetalle.id}>
+                <summary>Bloquear actividad</summary>
+                <form onSubmit={(evento) => manejarBloquearActividad(evento, actividadDetalle)}>
+                  <fieldset disabled={Boolean(actividadEnProcesoId)}>
+                    <label htmlFor="motivo-bloqueo-actividad">Motivo del bloqueo</label>
+                    <textarea
+                      id="motivo-bloqueo-actividad"
+                      name="motivo"
+                      minLength={5}
+                      maxLength={1000}
+                      required
+                    />
+                    <button type="submit" className="btn-secondary">
+                      {actividadEnProcesoId ? "Procesando…" : "Bloquear actividad"}
+                    </button>
+                  </fieldset>
+                </form>
+              </details>
+            )}
             {puedeReportarActividad && (
               <button
                 type="button"

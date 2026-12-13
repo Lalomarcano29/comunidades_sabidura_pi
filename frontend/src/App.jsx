@@ -20,6 +20,9 @@ import Actividades from "./Actividades.jsx";
 import CrearActividad from "./CrearActividad.jsx";
 import RutaAdmin from "./components/RutaAdmin.jsx";
 import ChatActividad from "./ChatActividad.jsx";
+import PanelReportes from "./components/PanelReportes.jsx";
+import PanelDetalleReporte from "./components/PanelDetalleReporte.jsx";
+import PanelPerfilReportado from "./components/PanelPerfilReportado.jsx";
 
 function App() {
   const [correo, setCorreo] = useState("");
@@ -50,6 +53,12 @@ function App() {
       </Route>
       <Route path="*" element={<PaginaNoEncontrada />} />
       <Route element={<RutaAdmin />}>
+        <Route path="/admin-panel/reportes" element={<PanelReportes />} />
+        <Route path="/admin-panel/reportes/:reporteId" element={<PanelDetalleReporte />} />
+        <Route
+          path="/admin-panel/reportes/:reporteId/perfil/:usuarioId"
+          element={<PanelPerfilReportado />}
+        />
         <Route
           path="/admin-panel/*"
           element={
@@ -57,7 +66,10 @@ function App() {
               <section className="login-container">
                 <h1>Panel de administración</h1>
                 <p className="login-subtitle">El panel está en desarrollo.</p>
-                <Link to="/actividades">Volver al catálogo</Link>
+                <nav aria-label="Opciones de administración" className="admin-panel-enlaces">
+                  <Link to="/admin-panel/reportes">Ver reportes</Link>
+                  <Link to="/actividades">Volver al catálogo</Link>
+                </nav>
               </section>
             </main>
           }

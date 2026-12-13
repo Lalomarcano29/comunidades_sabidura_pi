@@ -102,6 +102,87 @@ export async function listarMisInscripciones(credencial) {
   return respuesta.json();
 }
 
+export async function listarReportesAdmin(
+  credencial,
+  { estado = "", pagina = 1 } = {},
+) {
+  const token = await resolverBearer(credencial);
+  const parametros = new URLSearchParams({
+    page: String(pagina),
+    page_size: "20",
+  });
+
+  if (estado) parametros.set("estado", estado);
+
+  const respuesta = await fetch(
+    urlApi(`/api/admin/reportes/?${parametros.toString()}`),
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+
+export async function obtenerReporteAdmin(credencial, reporteId) {
+  const token = await resolverBearer(credencial);
+  const id = encodeURIComponent(reporteId);
+  const respuesta = await fetch(urlApi(`/api/admin/reportes/${id}/`), {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  if (!respuesta.ok) throw await leerErrorDjango(respuesta);
+  return respuesta.json();
+}
+
+export async function resolverReporteAdmin(credencial, reporteId, datos) {
+  const token = await resolverBearer(credencial);
+  const id = encodeURIComponent(reporteId);
+  const respuesta = await fetch(urlApi(`/api/admin/reportes/${id}/resolver/`), {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(datos),
+  });
+
+  if (!respuesta.ok) throw await leerErrorDjango(respuesta);
+  return respuesta.json();
+}
+export async function bloquearActividadAdmin(credencial, actividadId, motivo) {
+  const token = await resolverBearer(credencial);
+  const id = encodeURIComponent(actividadId);
+
+  const respuesta = await fetch(
+    urlApi(`/api/admin/actividades/${id}/bloquear/`),
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ motivo: motivo.trim() }),
+    },
+  );
+
+  if (!respuesta.ok) throw await leerErrorDjango(respuesta);
+  return respuesta.json();
+}
+
+export async function obtenerPerfilReportadoAdmin(credencial, usuarioId) {
+  const token = await resolverBearer(credencial);
+  const id = encodeURIComponent(usuarioId);
+  const respuesta = await fetch(urlApi(`/api/admin/usuarios/${id}/perfil/`), {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  if (!respuesta.ok) throw await leerErrorDjango(respuesta);
+  return respuesta.json();
+}
+
 export async function iniciarSesionBackend(correo, password) {
   const respuesta = await fetch(urlApi("/api/usuarios/login/"), {
     method: "POST",

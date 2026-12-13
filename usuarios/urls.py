@@ -32,6 +32,7 @@ from usuarios.views import (
     AdminTaxonomiaUpdateView,
     AdminUsuarioDesactivarView,
     AdminUsuarioListView,
+    AdminUsuarioPerfilView,
     AdminUsuarioReactivarView,
 )
 
@@ -82,6 +83,7 @@ urlpatterns = [
 
     # Administración: Usuarios y Taxonomías
     path("admin/usuarios/", AdminUsuarioListView.as_view(), name="admin-usuarios-list"),
+    path("admin/usuarios/<str:usuario_id>/perfil/", AdminUsuarioPerfilView.as_view(), name="admin-usuarios-perfil"),
     path("admin/usuarios/<str:usuario_id>/desactivar/", AdminUsuarioDesactivarView.as_view(), name="admin-usuarios-desactivar"),
     path("admin/usuarios/<str:usuario_id>/reactivar/", AdminUsuarioReactivarView.as_view(), name="admin-usuarios-reactivar"),
     path("admin/taxonomias/", AdminTaxonomiaListCreateView.as_view(), name="admin-taxonomias-list-create"),
