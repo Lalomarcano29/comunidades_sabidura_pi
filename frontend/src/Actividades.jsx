@@ -16,6 +16,7 @@ import {
 import { useAuth } from "./context/useAuth.js";
 import TarjetaActividad from "./components/TarjetaActividad.jsx";
 import IconoSilueta from "./components/IconoSilueta.jsx";
+import DialogoReporte from "./components/DialogoReporte.jsx";
 
 function formatearFechaHora(inicioIso, finIso) {
   if (!inicioIso) return "Horario por confirmar";
@@ -84,6 +85,7 @@ export default function Actividades({
   const [resultadoInscripcion, setResultadoInscripcion] = useState(null);
   const soloMisInscripciones = abrirInscritasInicial;
   const [actividadEnProcesoId, setActividadEnProcesoId] = useState(null);
+  const [objetivoReporteFicha, setObjetivoReporteFicha] = useState(null);
   const [actividadDetalleId, setActividadDetalleId] = useState(null);
   const [actividadACancelarInscripcion, setActividadACancelarInscripcion] =
     useState(null);
@@ -1068,6 +1070,11 @@ export default function Actividades({
   }
 
   if (actividadDetalle) {
+    const idActividadFicha = String(actividadDetalle.id);
+    const idCreadorFicha = actividadDetalle.creador?.usuario_id;
+    const puedeReportarActividad =
+      Boolean(perfil?.id && idCreadorFicha) &&
+      String(perfil.id) !== String(idCreadorFicha);
     const disponibles = Number(actividadDetalle?.cupos?.disponible ?? 0);
     const total = Number(actividadDetalle?.cupos?.total ?? 0);
     const sinCupos =
@@ -1181,6 +1188,39 @@ export default function Actividades({
                 <p className="info-valor">
                   {actividadDetalle.creador.nombre_mostrar}
                 </p>
+                <details
+                  key={idActividadFicha}
+                  className="perfil-organizador-resumen"
+                >
+                  <summary>Ver perfil de quien organiza</summary>
+                  <p>
+                    <strong>Nombre público:</strong>{" "}
+                    {actividadDetalle.creador.nombre_mostrar}
+                  </p>
+                  {actividadDetalle.creador.tipo_cuenta && (
+                    <p>
+                      Tipo de cuenta: {actividadDetalle.creador.tipo_cuenta}
+                    </p>
+                  )}
+
+                  {puedeReportarActividad && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() =>
+                        setObjetivoReporteFicha({
+                          fichaId: idActividadFicha,
+                          datos: {
+                            tipo: "usuario",
+                            elemento_id: String(idCreadorFicha),
+                          },
+                        })
+                      }
+                    >
+                      Reportar perfil
+                    </button>
+                  )}
+                </details>
               </div>
             )}
 
@@ -1243,6 +1283,30 @@ export default function Actividades({
                 </form>
               </details>
             )}
+            {puedeReportarActividad && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() =>
+                  setObjetivoReporteFicha({
+                    fichaId: idActividadFicha,
+                    datos: {
+                      tipo: "actividad",
+                      elemento_id: idActividadFicha,
+                    },
+                  })
+                }
+              >
+                Reportar actividad
+              </button>
+            )}
+            {puedeReportarActividad &&
+              objetivoReporteFicha?.fichaId === idActividadFicha && (
+                <DialogoReporte
+                  objetivo={objetivoReporteFicha.datos}
+                  onCerrar={() => setObjetivoReporteFicha(null)}
+                />
+              )}
             {(inscritasIds.includes(String(actividadDetalle.id)) ||
               (perfil?.id &&
                 String(perfil.id) ===
