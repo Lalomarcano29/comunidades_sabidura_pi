@@ -786,6 +786,10 @@
   flex-shrink: 0;
 }
 
+.catalogo-acceso-admin {
+  margin-top: 12px;
+}
+
 .perfil-btn-mini {
   min-height: 36px;
   padding: 6px 12px;
