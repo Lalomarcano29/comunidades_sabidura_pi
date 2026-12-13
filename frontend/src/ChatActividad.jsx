@@ -14,10 +14,13 @@ import { Link, useParams } from "react-router-dom";
 import { ejecutarSolicitudAutenticada, ocultarMensajeChat } from "./api.js";
 import { useAuth } from "./context/useAuth.js";
 import { auth, db } from "./firebase.js";
+import DialogoReporte from "./components/DialogoReporte.jsx";
 
 export default function ChatActividad() {
   const { id } = useParams();
   const { obtenerTokenValido, renovarToken } = useAuth();
+  const [usuarioUid, setUsuarioUid] = useState(null);
+  const [objetivoReporte, setObjetivoReporte] = useState(null);
   const [estado, setEstado] = useState("cargando");
   const [consultaMensajes, setConsultaMensajes] = useState(null);
   const [sala, setSala] = useState(null);
@@ -34,6 +37,8 @@ export default function ChatActividad() {
 
     const dejarDeEscucharAuth = onAuthStateChanged(auth, (usuario) => {
       dejarDeEscucharSala?.();
+      setUsuarioUid(usuario?.uid ?? null);
+      setObjetivoReporte(null);
 
       if (!usuario) {
         setEstado("sin-firebase");
@@ -191,6 +196,23 @@ export default function ChatActividad() {
                   <li key={mensaje.id}>
                     <strong>{mensaje.autor_nombre}</strong>
                     <p>{mensaje.texto}</p>
+                    {usuarioUid &&
+                      mensaje.autor_uid &&
+                      mensaje.autor_uid !== usuarioUid && (
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() =>
+                            setObjetivoReporte({
+                              tipo: "mensaje_chat",
+                              elemento_id: mensaje.id,
+                              actividad_id: id,
+                            })
+                          }
+                        >
+                          Reportar mensaje
+                        </button>
+                      )}
                     {puedeOcultar && (
                       <button
                         type="button"
@@ -210,34 +232,40 @@ export default function ChatActividad() {
           </section>
         )}
         {estado === "disponible" &&
-            (estadoSala === "publicada" ? (
-              <form onSubmit={enviarMensaje}>
-                <label htmlFor="mensaje-chat">Escribe un mensaje</label>
-                <input
-                  id="mensaje-chat"
-                  type="text"
-                  value={texto}
-                  maxLength={1000}
-                  disabled={enviando}
-                  aria-describedby="contador-chat"
-                  onChange={(evento) => setTexto(evento.target.value)}
-                />
-                <small id="contador-chat">{texto.length}/1000</small>
-                {errorEnvio && <p role="alert">{errorEnvio}</p>}
-                <button
-                  type="submit"
-                  className="btn-primary"
-                  disabled={enviando || !texto.trim()}
-                >
-                  {enviando ? "Enviando…" : "Enviar"}
-                </button>
-              </form>
-            ) : (
-              <p role="status">Este chat está cerrado.</p>
-            ))}
+          (estadoSala === "publicada" ? (
+            <form onSubmit={enviarMensaje}>
+              <label htmlFor="mensaje-chat">Escribe un mensaje</label>
+              <input
+                id="mensaje-chat"
+                type="text"
+                value={texto}
+                maxLength={1000}
+                disabled={enviando}
+                aria-describedby="contador-chat"
+                onChange={(evento) => setTexto(evento.target.value)}
+              />
+              <small id="contador-chat">{texto.length}/1000</small>
+              {errorEnvio && <p role="alert">{errorEnvio}</p>}
+              <button
+                type="submit"
+                className="btn-primary"
+                disabled={enviando || !texto.trim()}
+              >
+                {enviando ? "Enviando…" : "Enviar"}
+              </button>
+            </form>
+          ) : (
+            <p role="status">Este chat está cerrado.</p>
+          ))}
         <Link to={`/actividades/${encodeURIComponent(id)}`}>
           Volver a la ficha
         </Link>
+        {estado === "disponible" && objetivoReporte?.actividad_id === id && (
+          <DialogoReporte
+            objetivo={objetivoReporte}
+            onCerrar={() => setObjetivoReporte(null)}
+          />
+        )}
       </section>
     </main>
   );
