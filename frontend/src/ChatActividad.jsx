@@ -22,7 +22,8 @@ export default function ChatActividad() {
   const [consultaMensajes, setConsultaMensajes] = useState(null);
   const [sala, setSala] = useState(null);
   const [moderacion, setModeracion] = useState(null);
-  const estadoSala = sala?.id === id ? sala.estado : null;
+  const puedeEscribir =
+    sala?.id === id && sala.estado === "publicada" && !sala.soloLectura;
   const puedeOcultar = sala?.id === id && sala.esOrganizador;
   const moderacionActual = moderacion?.idSala === id ? moderacion : null;
   const [texto, setTexto] = useState("");
@@ -48,6 +49,7 @@ export default function ChatActividad() {
           setSala({
             id,
             estado: datos?.estado ?? null,
+            soloLectura: datos?.solo_lectura === true,
             esOrganizador: datos?.creador_firebase_uid === usuario.uid,
           });
           setEstado(sala.exists() ? "disponible" : "sin-sala");
@@ -118,7 +120,7 @@ export default function ChatActividad() {
 
     const mensaje = texto.trim();
     if (!mensaje || mensaje.length > 1000 || enviando) return;
-    if (estado !== "disponible" || estadoSala !== "publicada") return;
+    if (estado !== "disponible" || !puedeEscribir) return;
 
     const usuario = auth.currentUser;
     if (!usuario) {
@@ -177,8 +179,12 @@ export default function ChatActividad() {
         </p>
         {estado === "disponible" && (
           <section aria-label="Mensajes del chat">
-            {moderacionActual?.aviso && <p role="status">{moderacionActual.aviso}</p>}
-            {moderacionActual?.error && <p role="alert">{moderacionActual.error}</p>}
+            {moderacionActual?.aviso && (
+              <p role="status">{moderacionActual.aviso}</p>
+            )}
+            {moderacionActual?.error && (
+              <p role="alert">{moderacionActual.error}</p>
+            )}
             {consultaMensajes?.idSala !== id ? (
               <p role="status">Cargando mensajes…</p>
             ) : consultaMensajes.error ? (
@@ -210,31 +216,31 @@ export default function ChatActividad() {
           </section>
         )}
         {estado === "disponible" &&
-            (estadoSala === "publicada" ? (
-              <form onSubmit={enviarMensaje}>
-                <label htmlFor="mensaje-chat">Escribe un mensaje</label>
-                <input
-                  id="mensaje-chat"
-                  type="text"
-                  value={texto}
-                  maxLength={1000}
-                  disabled={enviando}
-                  aria-describedby="contador-chat"
-                  onChange={(evento) => setTexto(evento.target.value)}
-                />
-                <small id="contador-chat">{texto.length}/1000</small>
-                {errorEnvio && <p role="alert">{errorEnvio}</p>}
-                <button
-                  type="submit"
-                  className="btn-primary"
-                  disabled={enviando || !texto.trim()}
-                >
-                  {enviando ? "Enviando…" : "Enviar"}
-                </button>
-              </form>
-            ) : (
-              <p role="status">Este chat está cerrado.</p>
-            ))}
+          (puedeEscribir ? (
+            <form onSubmit={enviarMensaje}>
+              <label htmlFor="mensaje-chat">Escribe un mensaje</label>
+              <input
+                id="mensaje-chat"
+                type="text"
+                value={texto}
+                maxLength={1000}
+                disabled={enviando}
+                aria-describedby="contador-chat"
+                onChange={(evento) => setTexto(evento.target.value)}
+              />
+              <small id="contador-chat">{texto.length}/1000</small>
+              {errorEnvio && <p role="alert">{errorEnvio}</p>}
+              <button
+                type="submit"
+                className="btn-primary"
+                disabled={enviando || !texto.trim()}
+              >
+                {enviando ? "Enviando…" : "Enviar"}
+              </button>
+            </form>
+          ) : (
+            <p role="status">Este chat está en modo de solo lectura.</p>
+          ))}
         <Link to={`/actividades/${encodeURIComponent(id)}`}>
           Volver a la ficha
         </Link>
