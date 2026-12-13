@@ -1141,7 +1141,10 @@ export default function Actividades({
                 <p className="info-valor">
                   {actividadDetalle.creador.nombre_mostrar}
                 </p>
-                <details key={idActividadFicha} className="perfil-organizador-resumen">
+                <details
+                  key={idActividadFicha}
+                  className="perfil-organizador-resumen"
+                >
                   <summary>Ver perfil de quien organiza</summary>
                   <p>
                     <strong>Nombre público:</strong>{" "}
@@ -1161,8 +1164,8 @@ export default function Actividades({
                         setObjetivoReporteFicha({
                           fichaId: idActividadFicha,
                           datos: {
-                            tipo: "actividad",
-                            elemento_id: idActividadFicha,
+                            tipo: "usuario",
+                            elemento_id: String(idCreadorFicha),
                           },
                         })
                       }
@@ -1216,7 +1219,15 @@ export default function Actividades({
               <button
                 type="button"
                 className="btn-secondary"
-                onClick={() => setActividadParaReportar(idActividadFicha)}
+                onClick={() =>
+                  setObjetivoReporteFicha({
+                    fichaId: idActividadFicha,
+                    datos: {
+                      tipo: "actividad",
+                      elemento_id: idActividadFicha,
+                    },
+                  })
+                }
               >
                 Reportar actividad
               </button>
