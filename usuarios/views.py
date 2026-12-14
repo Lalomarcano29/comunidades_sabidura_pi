@@ -379,7 +379,7 @@ class RegistroUsuarioView(APIView):
         responses=respuestas_http({
             201: PerfilConsultaSerializer,
             400: OpenApiResponse(description="400 Bad Request: JSON mal formado o campos obligatorios faltantes."),
-            409: OpenApiResponse(description="409 Conflict: Ya existe un perfil registrado para este usuario."),
+            409: OpenApiResponse(description="409 Conflict: Perfil ya registrado o teléfono duplicado."),
             422: OpenApiResponse(description="422 Unprocessable Content: Falla en validación de datos."),
         }),
     )
@@ -400,7 +400,11 @@ class RegistroUsuarioView(APIView):
                 pass
             else:
                 errores["reiniciar_alta"] = True
-            return Response(errores, status=status.HTTP_400_BAD_REQUEST)
+            telefono_duplicado = any(
+                error.code == "telefono_duplicado" for error in errores.get("telefono", [])
+            )
+            codigo = status.HTTP_409_CONFLICT if telefono_duplicado else status.HTTP_400_BAD_REQUEST
+            return Response(errores, status=codigo)
 
         data = serializer.validated_data
 

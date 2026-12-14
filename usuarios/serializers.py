@@ -142,7 +142,7 @@ def validar_telefono_disponible(telefono, usuario=None):
     if usuario is not None:
         coincidencias = coincidencias.exclude(pk=usuario.pk)
     if coincidencias.exists():
-        raise serializers.ValidationError("Ese teléfono ya está asociado a otra cuenta.")
+        raise serializers.ValidationError("Ese teléfono ya está asociado a otra cuenta.", code="telefono_duplicado")
     return telefono
 
 
