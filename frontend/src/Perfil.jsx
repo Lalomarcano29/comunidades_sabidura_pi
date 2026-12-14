@@ -10,6 +10,7 @@ import {
 } from "./api.js";
 import { useAuth } from "./context/useAuth.js";
 import IconoSilueta from "./components/IconoSilueta.jsx";
+import CredencialesPerfil from "./components/CredencialesPerfil.jsx";
 
 function aTextoSeguro(valor, fallback = "") {
   if (typeof valor === "string") return valor;
@@ -85,10 +86,9 @@ export default function Perfil({
     ? perfil.habilidades_destacadas
     : [];
   const comuna =
-    aTextoSeguro(perfil?.comuna) ||
-    aTextoSeguro(perfil?.ubicacion?.comuna) ||
-    aTextoSeguro(entidad?.comuna) ||
-    "Santiago";
+    aTextoSeguro(perfil?.comuna).trim() ||
+    aTextoSeguro(perfil?.ubicacion?.comuna).trim() ||
+    aTextoSeguro(entidad?.comuna).trim();
   const fechaMaximaNacimiento = calcularFechaMaximaNacimiento();
   const puedePublicar = Boolean(perfil?.puede_publicar_actividades);
 
@@ -200,6 +200,7 @@ export default function Perfil({
     const cambios = {
       nombre_mostrar: nombreMostrar,
       biografia: String(datos.get("biografia") || "").trim(),
+      comuna: String(datos.get("comuna") || "").trim(),
       telefono: String(datos.get("telefono") || "").trim(),
     };
 
@@ -441,7 +442,7 @@ export default function Perfil({
                 <span className="badge-rol">
                   {etiquetaTipoCuenta(perfil?.tipo_cuenta)}
                 </span>
-                <p className="perfil-ubicacion">{comuna}, RM</p>
+                {comuna && <p className="perfil-ubicacion">{comuna}</p>}
               </div>
               <button
                 type="button"
@@ -482,7 +483,7 @@ export default function Perfil({
               )}
               <div className="info-row">
                 <p className="info-label">Comuna</p>
-                <p className="info-valor">{comuna}</p>
+                <p className="info-valor">{comuna || "No indicada"}</p>
               </div>
               <div className="info-row">
                 <p className="info-label">Biografía</p>
@@ -555,6 +556,11 @@ export default function Perfil({
                   {aTextoSeguro(perfil?.telefono, "No registrado")}
                 </p>
               </div>
+
+              <CredencialesPerfil
+                correoActual={perfil?.correo}
+                onCerrarSesion={onCerrarSesion}
+              />
 
               <div className="aviso-privacidad-caja">
                 <span>
@@ -705,6 +711,17 @@ export default function Perfil({
                     />
                   </div>
                 )}
+
+                <div className="form-field">
+                  <label htmlFor="perfil-comuna">Comuna (opcional)</label>
+                  <input
+                    id="perfil-comuna"
+                    name="comuna"
+                    defaultValue={comuna}
+                    maxLength={100}
+                    disabled={guardando}
+                  />
+                </div>
 
                 <div className="form-field">
                   <label htmlFor="perfil-telefono">Teléfono</label>

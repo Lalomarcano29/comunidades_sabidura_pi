@@ -49,6 +49,7 @@ from .serializers import (
     LoginSerializer,
     PerfilConsultaSerializer,
     PerfilUpdateSerializer,
+    CorreoPerfilSerializer,
     ProximidadSerializer,
     RecuperarPasswordSerializer,
     RegistroUsuarioSerializer,
@@ -234,7 +235,7 @@ def construir_submodelos_registro(data: dict) -> tuple[DatosPersona | None, Dato
 
 def aplicar_cambios_perfil(usuario: Usuario, data: dict) -> None:
     """Aplica actualizaciones parciales sobre Usuario y sus subdocumentos."""
-    for campo in ("nombre_mostrar", "biografia", "telefono"):
+    for campo in ("nombre_mostrar", "biografia", "telefono", "comuna"):
         if campo in data:
             setattr(usuario, campo, data[campo])
 
@@ -311,6 +312,35 @@ class LoginView(APIView):
         if not usuario.is_active:
             return Response({"detail": MENSAJE_LOGIN_FALLIDO}, status=status.HTTP_401_UNAUTHORIZED)
 
+        if correo != usuario.correo:
+            try:
+                cuenta = fb_auth.get_user(usuario.firebase_uid, app=_firebase_app())
+            except (FirebaseError, ValueError):
+                return Response(
+                    {"detail": "No pudimos comprobar el correo de acceso. Inténtalo más tarde."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+            if not cuenta.email_verified or (cuenta.email or "").strip().lower() != correo:
+                return Response(
+                    {"detail": "Confirma el nuevo correo antes de iniciar sesión."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            try:
+                actualizado = Usuario.objects.filter(pk=usuario.pk, correo=usuario.correo).update(correo=correo)
+            except (IntegrityError, DuplicateKeyError):
+                return Response(
+                    {"detail": "Ese correo ya está asociado a otra cuenta."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            if not actualizado:
+                usuario.refresh_from_db(fields=["correo"])
+                if usuario.correo != correo:
+                    return Response(
+                        {"detail": "El correo cambió durante el inicio de sesión. Vuelve a intentarlo."},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+            usuario.correo = correo
+
         # Generar Custom Token inyectando rol y nombre (las reglas de Firestore validan el autor del chat)
         try:
             custom_token = fb_auth.create_custom_token(
@@ -349,7 +379,7 @@ class RegistroUsuarioView(APIView):
         responses=respuestas_http({
             201: PerfilConsultaSerializer,
             400: OpenApiResponse(description="400 Bad Request: JSON mal formado o campos obligatorios faltantes."),
-            409: OpenApiResponse(description="409 Conflict: Ya existe un perfil registrado para este usuario."),
+            409: OpenApiResponse(description="409 Conflict: Perfil ya registrado o teléfono duplicado."),
             422: OpenApiResponse(description="422 Unprocessable Content: Falla en validación de datos."),
         }),
     )
@@ -363,12 +393,18 @@ class RegistroUsuarioView(APIView):
 
         serializer = RegistroUsuarioSerializer(data=request.data)
         if not serializer.is_valid():
-            # ROLLBACK: Falla serializador
+            errores = dict(serializer.errors)
             try:
                 fb_auth.delete_user(identidad.firebase_uid, app=_firebase_app())
             except Exception:
                 pass
-            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+            else:
+                errores["reiniciar_alta"] = True
+            telefono_duplicado = any(
+                error.code == "telefono_duplicado" for error in errores.get("telefono", [])
+            )
+            codigo = status.HTTP_409_CONFLICT if telefono_duplicado else status.HTTP_400_BAD_REQUEST
+            return Response(errores, status=codigo)
 
         data = serializer.validated_data
 
@@ -447,11 +483,24 @@ class PerfilDetalleView(APIView):
     )
     def patch(self, request):
         usuario = request.user
-        serializer = PerfilUpdateSerializer(data=request.data, partial=True)
+        serializer = PerfilUpdateSerializer(usuario, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
 
         aplicar_cambios_perfil(usuario, serializer.validated_data)
         return guardar_usuario_o_responder(usuario)
+
+
+class CorreoPerfilDisponibleView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        request=CorreoPerfilSerializer,
+        responses=respuestas_http({204: OpenApiResponse(description="Correo disponible.")}),
+    )
+    def post(self, request):
+        serializer = CorreoPerfilSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class PerfilFotoView(APIView):
