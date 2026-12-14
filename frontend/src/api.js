@@ -36,6 +36,58 @@ async function resolverBearer(credencial) {
   }
   throw new Error("Sesión no válida o expirada.");
 }
+export async function ejecutarSolicitudAutenticada(
+  operacion,
+  { obtenerTokenValido, renovarToken },
+) {
+  const token = await obtenerTokenValido();
+
+  if (!token) {
+    throw new Error("Vuelve a iniciar sesión para continuar.");
+  }
+
+  try {
+    return await operacion(token);
+  } catch (error) {
+    if (error?.status !== 401) throw error;
+
+    const tokenRenovado = await renovarToken();
+    if (!tokenRenovado) throw error;
+
+    return operacion(tokenRenovado);
+  }
+}
+export async function crearReporte(credencial, datos) {
+  const token = await resolverBearer(credencial);
+
+  const respuesta = await fetch(urlApi("/api/reportes/"), {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(datos),
+  });
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+
+export async function ocultarMensajeChat(credencial, actividadId, mensajeId) {
+  const token = await resolverBearer(credencial);
+  const actividad = encodeURIComponent(actividadId);
+  const mensaje = encodeURIComponent(mensajeId);
+  const respuesta = await fetch(
+    urlApi(`/api/actividades/${actividad}/chat/mensajes/${mensaje}/ocultar/`),
+    { method: "POST", headers: { Authorization: `Bearer ${token}` } },
+  );
+
+  if (!respuesta.ok) throw await leerErrorDjango(respuesta);
+}
+
 export async function listarMisInscripciones(credencial) {
   const token = await resolverBearer(credencial);
 
@@ -47,6 +99,190 @@ export async function listarMisInscripciones(credencial) {
     throw await leerErrorDjango(respuesta);
   }
 
+  return respuesta.json();
+}
+
+export async function solicitarTaxonomiaAdmin(credencial, { tipo, id, datos }) {
+  const token = await resolverBearer(credencial);
+  const base = "/api/admin/taxonomias/";
+  const ruta = id ? `${base}${encodeURIComponent(id)}/` : datos ? base : `${base}?${new URLSearchParams({ tipo })}`;
+  const opciones = { headers: { Authorization: `Bearer ${token}` } };
+  if (datos) {
+    opciones.method = id ? "PATCH" : "POST";
+    opciones.headers["Content-Type"] = "application/json";
+    opciones.body = JSON.stringify(id ? datos : { ...datos, tipo });
+  }
+  const respuesta = await fetch(urlApi(ruta), opciones);
+  if (!respuesta.ok) throw await leerErrorDjango(respuesta);
+  return respuesta.json();
+}
+
+export async function listarOrganizacionesAdmin(credencial, estado) {
+  const token = await resolverBearer(credencial);
+  const parametros = new URLSearchParams();
+  if (estado) parametros.set("estado", estado);
+  const respuesta = await fetch(
+    urlApi(`/api/admin/organizaciones/?${parametros.toString()}`),
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (!respuesta.ok) throw await leerErrorDjango(respuesta);
+  return respuesta.json();
+}
+
+export async function consultarSolicitudOrganizacion(credencial, id) {
+  const token = await resolverBearer(credencial);
+  const respuesta = await fetch(
+    urlApi(`/api/admin/organizaciones/${encodeURIComponent(id)}/`),
+    { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" },
+  );
+  if (!respuesta.ok) throw await leerErrorDjango(respuesta);
+  return respuesta.json();
+}
+
+export async function resolverSolicitudOrganizacion(credencial, id, accion, datos) {
+  const token = await resolverBearer(credencial);
+  const editarMotivo = accion === "editar-motivo";
+  const operacion = editarMotivo ? "rechazar" : accion;
+  const respuesta = await fetch(
+    urlApi(`/api/admin/organizaciones/${encodeURIComponent(id)}/${operacion}/`),
+    {
+      method: editarMotivo ? "PATCH" : "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(datos),
+    },
+  );
+  if (!respuesta.ok) throw await leerErrorDjango(respuesta);
+  return respuesta.json();
+}
+
+export async function listarUsuariosAdmin(
+  credencial,
+  { busqueda = "", pagina = 1 } = {},
+) {
+  const token = await resolverBearer(credencial);
+  const parametros = new URLSearchParams({
+    page: String(pagina),
+    page_size: "20",
+  });
+
+  if (busqueda.trim()) {
+    parametros.set("q", busqueda.trim());
+  }
+
+  const respuesta = await fetch(
+    urlApi(`/api/admin/usuarios/?${parametros.toString()}`),
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+
+export async function cambiarEstadoUsuarioAdmin(
+  credencial,
+  usuarioId,
+  { desactivar, motivo },
+) {
+  const token = await resolverBearer(credencial);
+  const accion = desactivar ? "desactivar" : "reactivar";
+  const id = encodeURIComponent(usuarioId);
+  const respuesta = await fetch(urlApi(`/api/admin/usuarios/${id}/${accion}/`), {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(desactivar ? { "Content-Type": "application/json" } : {}),
+    },
+    ...(desactivar ? { body: JSON.stringify({ motivo }) } : {}),
+  });
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+
+export async function listarReportesAdmin(
+  credencial,
+  { estado = "", pagina = 1 } = {},
+) {
+  const token = await resolverBearer(credencial);
+  const parametros = new URLSearchParams({
+    page: String(pagina),
+    page_size: "20",
+  });
+
+  if (estado) parametros.set("estado", estado);
+
+  const respuesta = await fetch(
+    urlApi(`/api/admin/reportes/?${parametros.toString()}`),
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+
+  if (!respuesta.ok) {
+    throw await leerErrorDjango(respuesta);
+  }
+
+  return respuesta.json();
+}
+
+export async function obtenerReporteAdmin(credencial, reporteId) {
+  const token = await resolverBearer(credencial);
+  const id = encodeURIComponent(reporteId);
+  const respuesta = await fetch(urlApi(`/api/admin/reportes/${id}/`), {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  if (!respuesta.ok) throw await leerErrorDjango(respuesta);
+  return respuesta.json();
+}
+
+export async function resolverReporteAdmin(credencial, reporteId, datos) {
+  const token = await resolverBearer(credencial);
+  const id = encodeURIComponent(reporteId);
+  const respuesta = await fetch(urlApi(`/api/admin/reportes/${id}/resolver/`), {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(datos),
+  });
+
+  if (!respuesta.ok) throw await leerErrorDjango(respuesta);
+  return respuesta.json();
+}
+export async function bloquearActividadAdmin(credencial, actividadId, motivo) {
+  const token = await resolverBearer(credencial);
+  const id = encodeURIComponent(actividadId);
+
+  const respuesta = await fetch(
+    urlApi(`/api/admin/actividades/${id}/bloquear/`),
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ motivo: motivo.trim() }),
+    },
+  );
+
+  if (!respuesta.ok) throw await leerErrorDjango(respuesta);
+  return respuesta.json();
+}
+
+export async function obtenerPerfilReportadoAdmin(credencial, usuarioId) {
+  const token = await resolverBearer(credencial);
+  const id = encodeURIComponent(usuarioId);
+  const respuesta = await fetch(urlApi(`/api/admin/usuarios/${id}/perfil/`), {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  if (!respuesta.ok) throw await leerErrorDjango(respuesta);
   return respuesta.json();
 }
 

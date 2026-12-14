@@ -36,10 +36,31 @@ class PuedePublicarActividad(BasePermission):
         return puede_publicar(request.user)
 
 
-class EsPersonaFisica(BasePermission):
+class EsAdmin(BasePermission):
+    message = "Solo los administradores activos pueden acceder a este recurso."
+
+    def has_permission(self, request, view):
+        usuario = request.user
+        return bool(
+            usuario
+            and getattr(usuario, "is_authenticated", False)
+            and getattr(usuario, "is_active", False)
+            and getattr(usuario, "es_admin", False)
+        )
+
+
+class NoEsOrganizacion(BasePermission):
     message = "Las organizaciones no pueden inscribirse en actividades."
 
     def has_permission(self, request, view):
-        if not request.user or not getattr(request.user, "is_authenticated", False):
+        usuario = request.user
+        if not usuario or not getattr(usuario, "is_authenticated", False):
             return False
-        return request.user.tipo_cuenta == Usuario.TipoCuenta.PERSONA
+        return getattr(usuario, "tipo_cuenta", None) not in (
+            Usuario.TipoCuenta.EMPRESA,
+            Usuario.TipoCuenta.INSTITUCION,
+        )
+
+
+# Alias de compatibilidad
+EsPersonaFisica = NoEsOrganizacion

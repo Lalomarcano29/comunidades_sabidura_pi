@@ -9,6 +9,9 @@ from .models import (
     TaxonomiaRef,
     Usuario,
     Actividad,
+    ObjetivoReporte,
+    Reporte,
+    ResolucionAdmin,
 )
 
 class ImagenSerializer(serializers.Serializer):
@@ -302,8 +305,16 @@ class PuntoGeoJSONSerializer(serializers.Serializer):
 
 class UbicacionSerializer(serializers.Serializer):
     comuna = serializers.CharField(max_length=100)
-    direccion_privada = serializers.CharField(max_length=255)
-    geo_exacta = PuntoGeoJSONSerializer()
+    direccion_privada = serializers.CharField(
+        max_length=255,
+        help_text="Visible para cualquier usuario autenticado (decisión del equipo, HU-018).",
+    )
+    # write_only: se acepta al crear/editar y se usa solo dentro del backend ($geoNear).
+    # Nunca aparece en una respuesta, ni para el creador.
+    geo_exacta = PuntoGeoJSONSerializer(
+        write_only=True,
+        help_text="[lng, lat]. Solo escritura: las coordenadas exactas nunca se devuelven en la API.",
+    )
 
     def validate_comuna(self, value):
         return normalizar_comuna(value)
@@ -323,7 +334,11 @@ class ActividadSerializer(serializers.Serializer):
     horario = HorarioSerializer()
     cupos = CuposSerializer()
     costo = CostoSerializer(required=False)
-    ubicacion = UbicacionSerializer(required=False, allow_null=True)
+    ubicacion = UbicacionSerializer(
+        required=False,
+        allow_null=True,
+        help_text="{comuna, direccion_privada} en actividades presenciales o mixtas; null si es online.",
+    )
     creador = CreadorSerializer(read_only=True)
     estado = serializers.ChoiceField(choices=Actividad.Estado.choices, read_only=True)
 
@@ -341,20 +356,20 @@ class ActividadSerializer(serializers.Serializer):
             coords = attrs['ubicacion']['geo_exacta']['coordinates']
             if not (-180 <= coords[0] <= 180 and -90 <= coords[1] <= 90):
                 raise serializers.ValidationError({"ubicacion": "Coordenadas geográficas fuera de rango."})
-                
+
+        if modalidad == Actividad.Modalidad.ONLINE:
+            # Una actividad online no tiene ubicación física.
+            attrs["ubicacion"] = None
+
         return attrs
 
     def to_representation(self, instance):
         ret = super().to_representation(instance)
-        request = self.context.get("request")
-        
-        if request:
-            url_name = getattr(request.resolver_match, "url_name", "")
-            # IMPORTANTE: Aquí debe estar "actividades-cercanas"
-            if url_name in ("actividades-list-create", "actividades-cercanas"):
-                if ret.get("ubicacion"):
-                    ret["ubicacion"].pop("geo_exacta", None)
-                    ret["ubicacion"].pop("direccion_privada", None)
+        # Actividad online: no hay ubicación física.
+        # Las coordenadas no se filtran aquí: geo_exacta es write_only, por lo que
+        # no existe en ninguna respuesta (ficha, catálogo, cercanas, PATCH, portada, inscripción).
+        if instance.modalidad == Actividad.Modalidad.ONLINE:
+            ret["ubicacion"] = None
         return ret
 
 
@@ -446,3 +461,213 @@ class MiInscripcionSerializer(serializers.Serializer):
 
     def get_actividad_id(self, obj) -> str:
         return str(obj.actividad_id)
+
+
+MAX_MOTIVOS_REPORTE = 5
+MAX_DETALLE_REPORTE = 1000
+
+
+class CrearReporteSerializer(serializers.Serializer):
+    """
+    Cuerpo de POST /api/reportes/. El reportante NO es parte del cuerpo:
+    se toma siempre del token (cualquier campo extra se ignora).
+    """
+    tipo = serializers.ChoiceField(choices=ObjetivoReporte.Tipo.choices)
+    elemento_id = serializers.CharField(max_length=128)
+    actividad_id = serializers.CharField(
+        required=False, allow_null=True, allow_blank=True,
+        help_text="Obligatorio solo si tipo = mensaje_chat.",
+    )
+    motivos = serializers.ListField(
+        child=serializers.CharField(),
+        allow_empty=False,
+        min_length=1,
+        max_length=MAX_MOTIVOS_REPORTE,
+        help_text="IDs de taxonomías activas de tipo motivo_reporte.",
+    )
+    detalle = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=MAX_DETALLE_REPORTE,
+    )
+
+    def validate_elemento_id(self, value):
+        # El ID de un mensaje es un id de documento de Firestore: no puede contener "/".
+        if "/" in value:
+            raise serializers.ValidationError("elemento_id inválido.")
+        return value
+
+    def validate_motivos(self, valores):
+        ids = []
+        for valor in valores:
+            if not ObjectId.is_valid(valor):
+                raise serializers.ValidationError("Uno o más motivos son inválidos.")
+            oid = ObjectId(valor)
+            if oid not in ids:  # sin duplicados, conservando el orden
+                ids.append(oid)
+
+        nombres = {
+            tax.pk: tax.nombre
+            for tax in Taxonomia.objects.filter(
+                pk__in=ids,
+                tipo=Taxonomia.Tipo.MOTIVO_REPORTE,
+                activa=True,
+            )
+        }
+        if any(oid not in nombres for oid in ids):
+            raise serializers.ValidationError("Uno o más motivos no existen o no están activos.")
+        # El nombre se fuerza desde la BD, nunca desde el cliente.
+        return [TaxonomiaRef(taxonomia_id=oid, nombre=nombres[oid]) for oid in ids]
+
+    def validate(self, attrs):
+        tipo = attrs["tipo"]
+
+        if tipo == ObjetivoReporte.Tipo.MENSAJE_CHAT:
+            actividad_id = (attrs.get("actividad_id") or "").strip()
+            if not actividad_id:
+                raise serializers.ValidationError(
+                    {"actividad_id": "Obligatorio al reportar un mensaje de chat."}
+                )
+            if not ObjectId.is_valid(actividad_id):
+                raise serializers.ValidationError({"actividad_id": "actividad_id inválido."})
+            attrs["actividad_id"] = ObjectId(actividad_id)
+        else:
+            if not ObjectId.is_valid(attrs["elemento_id"]):
+                raise serializers.ValidationError({"elemento_id": "elemento_id inválido."})
+            attrs["actividad_id"] = None
+
+        return attrs
+
+
+class AdminReportanteSerializer(serializers.Serializer):
+    usuario_id = serializers.CharField(read_only=True)
+    nombre_mostrar = serializers.CharField(read_only=True)
+
+
+class AdminObjetivoReporteSerializer(serializers.Serializer):
+    tipo = serializers.CharField(read_only=True)
+    elemento_id = serializers.CharField(read_only=True)
+    actividad_id = serializers.SerializerMethodField()
+    snapshot_contenido = serializers.CharField(read_only=True)
+
+    def get_actividad_id(self, obj) -> str | None:
+        return str(obj.actividad_id) if obj.actividad_id else None
+
+
+class AdminResolucionSerializer(serializers.Serializer):
+    admin_id = serializers.CharField(read_only=True)
+    accion_tomada = serializers.CharField(read_only=True)
+    observacion = serializers.CharField(read_only=True)
+    fecha_resolucion = serializers.DateTimeField(read_only=True)
+
+
+class AdminReporteSerializer(serializers.Serializer):
+    id = serializers.CharField(read_only=True, source="pk")
+    estado = serializers.CharField(read_only=True)
+    fecha_reporte = serializers.DateTimeField(read_only=True)
+    reportante = AdminReportanteSerializer(read_only=True)
+    objetivo = AdminObjetivoReporteSerializer(read_only=True)
+    motivos = TaxonomiaRefSerializer(source="motivo", many=True, read_only=True)
+    detalle_usuario = serializers.CharField(read_only=True)
+    resolucion_admin = AdminResolucionSerializer(read_only=True, allow_null=True)
+
+
+class ResolverReporteSerializer(serializers.Serializer):
+    accion = serializers.ChoiceField(choices=ResolucionAdmin.Accion.choices)
+    estado = serializers.ChoiceField(
+        choices=[Reporte.Estado.RESUELTO, Reporte.Estado.DESCARTADO]
+    )
+    observacion = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=1000
+    )
+
+
+class BloquearActividadSerializer(serializers.Serializer):
+    motivo = serializers.CharField(min_length=5, max_length=1000)
+
+    def validate_motivo(self, value):
+        limpio = value.strip()
+        if len(limpio) < 5:
+            raise serializers.ValidationError("El motivo debe tener al menos 5 caracteres.")
+        return limpio
+
+
+class AdminUsuarioListSerializer(serializers.Serializer):
+    id = serializers.CharField(read_only=True, source="pk")
+    correo = serializers.EmailField(read_only=True)
+    nombre_mostrar = serializers.CharField(read_only=True)
+    tipo_cuenta = serializers.CharField(read_only=True)
+    rol = serializers.CharField(read_only=True)
+    is_active = serializers.BooleanField(read_only=True)
+    fecha_registro = serializers.DateTimeField(read_only=True)
+
+
+class DesactivarUsuarioSerializer(serializers.Serializer):
+    motivo = serializers.CharField(min_length=5, max_length=1000)
+
+    def validate_motivo(self, value):
+        limpio = value.strip()
+        if len(limpio) < 5:
+            raise serializers.ValidationError("El motivo debe tener al menos 5 caracteres.")
+        return limpio
+
+
+class AdminTaxonomiaSerializer(serializers.ModelSerializer):
+    id = serializers.CharField(read_only=True, source="pk")
+
+    class Meta:
+        model = Taxonomia
+        fields = ["id", "tipo", "nombre", "slug", "descripcion", "activa"]
+        read_only_fields = ["id", "slug"]
+
+
+class AdminTaxonomiaCreateSerializer(serializers.Serializer):
+    tipo = serializers.ChoiceField(choices=Taxonomia.Tipo.choices)
+    nombre = serializers.CharField(min_length=2, max_length=100)
+    descripcion = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
+    activa = serializers.BooleanField(required=False, default=True)
+
+
+class AdminTaxonomiaUpdateSerializer(serializers.Serializer):
+    nombre = serializers.CharField(min_length=2, max_length=100, required=False)
+    descripcion = serializers.CharField(required=False, allow_blank=True, max_length=500)
+    activa = serializers.BooleanField(required=False)
+
+
+class AdminOrganizacionListSerializer(serializers.Serializer):
+    id = serializers.CharField(read_only=True, source="pk")
+    correo = serializers.EmailField(read_only=True)
+    tipo_cuenta = serializers.CharField(read_only=True)
+    rol = serializers.CharField(read_only=True)
+    razon_social = serializers.SerializerMethodField()
+    rut = serializers.SerializerMethodField()
+    fecha_solicitud = serializers.SerializerMethodField()
+    estado = serializers.SerializerMethodField()
+
+    def get_razon_social(self, obj) -> str:
+        return obj.datos_entidad.razon_social if obj.datos_entidad else obj.nombre_mostrar
+
+    def get_rut(self, obj) -> str:
+        return obj.datos_entidad.rut if obj.datos_entidad else ""
+
+    def get_fecha_solicitud(self, obj):
+        return obj.verificacion_publicador.fecha_solicitud if obj.verificacion_publicador else None
+
+    def get_estado(self, obj) -> str | None:
+        return obj.verificacion_publicador.estado if obj.verificacion_publicador else None
+
+
+class AprobarOrganizacionSerializer(serializers.Serializer):
+    observacion = serializers.CharField(required=False, allow_blank=True, default="", max_length=1000)
+
+
+class RechazarOrganizacionSerializer(serializers.Serializer):
+    motivo = serializers.CharField(min_length=5, max_length=1000)
+
+    def validate_motivo(self, value):
+        limpio = value.strip()
+        if len(limpio) < 5:
+            raise serializers.ValidationError("El motivo debe tener al menos 5 caracteres.")
+        return limpio
+
+
+class RevocarOrganizacionSerializer(serializers.Serializer):
+    motivo = serializers.CharField(required=False, allow_blank=True, default="", max_length=1000)

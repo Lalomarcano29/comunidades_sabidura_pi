@@ -786,6 +786,10 @@
   flex-shrink: 0;
 }
 
+.catalogo-acceso-admin {
+  margin-top: 12px;
+}
+
 .perfil-btn-mini {
   min-height: 36px;
   padding: 6px 12px;
@@ -1249,4 +1253,87 @@ dialog::backdrop {
 .app-bottom-nav__btn:focus-visible {
   outline: 2px solid #07532c;
   outline-offset: -2px;
+}
+.admin-panel-enlaces {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+}
+
+.dialogo-reporte {
+  width: min(24rem, calc(100% - 2rem));
+  box-sizing: border-box;
+  padding: 1rem;
+  border: 1px solid #cad8d1;
+  border-radius: 0.75rem;
+  background: #fff;
+  color: #1b2d25;
+}
+
+.dialogo-reporte h2 {
+  margin: 0 0 0.75rem;
+  color: #123f30;
+}
+.perfil-organizador-resumen {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.inicio-sesion .login-container.usuarios-panel {
+  max-width: 1120px;
+  background-size: min(100%, 390px) auto;
+}
+
+.usuarios-panel form {
+  margin-block: 16px;
+}
+
+.usuarios-tabla-scroll {
+  margin-block: 16px;
+  overflow-x: auto;
+  border: 1px solid #ced8cf;
+  border-radius: 12px;
+  background-color: #fffdf8;
+}
+
+.usuarios-tabla-scroll:focus-visible {
+  outline: 2px solid #185b46;
+  outline-offset: 2px;
+}
+
+.usuarios-tabla {
+  width: 100%;
+  min-width: 48rem;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.usuarios-tabla th,
+.usuarios-tabla td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #ced8cf;
+}
+
+.usuarios-tabla tbody th,
+.usuarios-tabla tbody td:nth-child(2) {
+  overflow-wrap: anywhere;
+}
+
+.usuarios-tabla :is(th, td):nth-child(n + 4) {
+  white-space: nowrap;
+}
+
+.usuarios-tabla thead {
+  color: #185b46;
+  background-color: #eff2e9;
+}
+
+.usuarios-tabla tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.detalle-organizacion h2 {
+  color: #185b46;
+  margin-block: 16px 8px;
+  overflow-wrap: anywhere;
 }

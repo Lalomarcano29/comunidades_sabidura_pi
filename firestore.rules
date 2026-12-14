@@ -1,40 +1,78 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
+
     // Función de ayuda para validar que el usuario inició sesión
     function isAuth() {
       return request.auth != null;
     }
 
+    // El usuario autenticado es el organizador de la actividad
+    function esOrganizador(actividadId) {
+      return get(/databases/$(database)/documents/actividades/$(actividadId)).data.creador_firebase_uid == request.auth.uid;
+    }
+
+    // El usuario autenticado figura como miembro de la sala
+    function esMiembro(actividadId) {
+      return exists(/databases/$(database)/documents/actividades/$(actividadId)/miembros/$(request.auth.uid));
+    }
+
+    // La sala admite nuevos mensajes solo si está publicada, no está en solo lectura y aún no supera horario_fin
+    function salaAbierta(actividadId) {
+      let sala = get(/databases/$(database)/documents/actividades/$(actividadId)).data;
+      return sala.estado == "publicada"
+        && sala.get("solo_lectura", false) == false
+        && ("horario_fin" in sala)
+        && sala.horario_fin is timestamp
+        && request.time < sala.horario_fin;
+    }
+
     match /actividades/{actividadId} {
-      // Leer los datos base de la sala: permitimos a autenticados.
+      // Leer los datos base de la sala: solo miembros y organizador.
       // Escritura del documento base y subcolección de miembros: solo backend (Admin SDK).
-      allow read: if isAuth();
+      allow read: if isAuth() && (esMiembro(actividadId) || esOrganizador(actividadId));
       allow write: if false;
 
       match /miembros/{uid} {
-        allow read: if isAuth();
+        // LEER: solo el propio miembro (su documento) o el organizador (puede listar la sala).
+        // Un miembro NO puede listar la colección: debe leer su propio documento (getDoc).
+        allow read: if isAuth() && (
+          request.auth.uid == uid ||
+          esOrganizador(actividadId)
+        );
         allow write: if false;
       }
 
       match /mensajes/{mensajeId} {
-        // LEER: Solo si existe en la colección de miembros o si es el organizador
+        // LEER:
+        //  - Organizador: ve todos los mensajes, incluidos los ocultos (evidencia).
+        //  - Miembro: solo los no ocultos. La consulta del cliente debe incluir where("oculto", "==", false).
+        // Si la actividad se cancela, bloquea o finaliza, la lectura sigue permitida (sala en solo lectura).
         allow read: if isAuth() && (
-          exists(/databases/$(database)/documents/actividades/$(actividadId)/miembros/$(request.auth.uid)) ||
-          get(/databases/$(database)/documents/actividades/$(actividadId)).data.creador_firebase_uid == request.auth.uid
+          esOrganizador(actividadId) ||
+          (esMiembro(actividadId) && resource.data.get("oculto", false) == false)
         );
 
-        // CREAR: Miembro u organizador, el autor_uid no se puede falsificar, texto entre 1-1000 char, y actividad publicada
+        // CREAR: miembro u organizador, con sala abierta (publicada, solo_lectura == false y antes de horario_fin),
+        // y solo con estos campos exactos:
+        //   autor_uid    = uid del que escribe (no falsificable)
+        //   autor_nombre = nombre para mostrar, tomado del claim "nombre" del custom token (no falsificable)
+        //   texto        = string de 1 a 1000 caracteres
+        //   creado_en    = hora del servidor (serverTimestamp)
+        //   oculto       = false (solo el backend puede ponerlo en true)
         allow create: if isAuth()
+          && request.resource.data.keys().hasOnly(["autor_uid", "autor_nombre", "texto", "creado_en", "oculto"])
+          && request.resource.data.keys().hasAll(["autor_uid", "autor_nombre", "texto", "creado_en", "oculto"])
           && request.resource.data.autor_uid == request.auth.uid
+          && request.resource.data.autor_nombre is string
+          && request.resource.data.autor_nombre == request.auth.token.nombre
+          && request.resource.data.texto is string
           && request.resource.data.texto.size() > 0
           && request.resource.data.texto.size() <= 1000
-          && get(/databases/$(database)/documents/actividades/$(actividadId)).data.estado == "publicada"
-          && (
-            exists(/databases/$(database)/documents/actividades/$(actividadId)/miembros/$(request.auth.uid)) ||
-            get(/databases/$(database)/documents/actividades/$(actividadId)).data.creador_firebase_uid == request.auth.uid
-          );
+          && request.resource.data.creado_en == request.time
+          && request.resource.data.oculto == false
+          && salaAbierta(actividadId)
+          && (esMiembro(actividadId) || esOrganizador(actividadId));
 
         // ACTUALIZAR/BORRAR: Nadie desde el navegador. La moderación pasará por nuestro backend.
         allow update, delete: if false;
