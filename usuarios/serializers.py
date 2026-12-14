@@ -1,4 +1,3 @@
-import re
 
 from bson import ObjectId
 from rest_framework import serializers
@@ -147,6 +146,18 @@ def validar_telefono_disponible(telefono, usuario=None):
     return telefono
 
 
+def normalizar_y_validar_telefono(value, usuario=None):
+    limpio = str(value or "").strip()
+    if not limpio:
+        return ""
+    normalizado = normalizar_telefono_cl(limpio)
+    try:
+        validar_telefono_cl(normalizado)
+    except DjangoValidationError as exc:
+        raise serializers.ValidationError(exc.messages) from exc
+    return validar_telefono_disponible(normalizado, usuario)
+
+
 class RegistroUsuarioSerializer(serializers.Serializer):
     tipo_cuenta = serializers.ChoiceField(choices=Usuario.TipoCuenta.choices)
     nombre_mostrar = serializers.CharField(max_length=100)
@@ -163,15 +174,7 @@ class RegistroUsuarioSerializer(serializers.Serializer):
     acepta_privacidad = serializers.BooleanField(required=True, write_only=True)
 
     def validate_telefono(self, value):
-        if not value:
-            return ""
-
-        if re.fullmatch(r"\+56\(9\) [0-9]{8}", value) is None:
-            raise serializers.ValidationError(
-                "Ingresa el teléfono con el formato +56(9) XXXXXXXX."
-            )
-
-        return validar_telefono_disponible(normalizar_telefono_cl(value))
+        return normalizar_y_validar_telefono(value)
 
     def validate(self, attrs):
         if not attrs.get("acepta_privacidad"):
@@ -251,15 +254,7 @@ class PerfilUpdateSerializer(serializers.Serializer):
     razon_social = serializers.CharField(max_length=200, required=False)
 
     def validate_telefono(self, value):
-        limpio = str(value or "").strip()
-        if not limpio:
-            return ""
-        normalizado = normalizar_telefono_cl(limpio)
-        try:
-            validar_telefono_cl(normalizado)
-        except DjangoValidationError as exc:
-            raise serializers.ValidationError(exc.messages) from exc
-        return validar_telefono_disponible(normalizado, self.instance)
+        return normalizar_y_validar_telefono(value, self.instance)
 
     def validate_fecha_nacimiento(self, value):
         try:

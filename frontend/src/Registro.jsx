@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { createUserWithEmailAndPassword } from "firebase/auth";
+import { LONGITUD_MAXIMA_CONTRASENA, requisitosContrasena } from "./politicaContrasena.js";
 import { auth } from "./firebase.js";
 import { registrarPerfil } from "./api.js";
 import marcaPersonas from "./assets/marca-personas.svg";
@@ -66,21 +67,10 @@ export default function Registro({
         errores.repetirCorreo = "Los correos electrónicos deben coincidir.";
       }
 
-      const especiales = "^$*.[]{}()?\"!@#%&/\\,><':;|_~`-";
-      const requisitos = [];
-
-      if (contrasena.length < 8 || contrasena.length > 4096) {
-        requisitos.push("entre 8 y 12 caracteres");
-      }
-      if (!/[A-Z]/.test(contrasena)) requisitos.push("una mayúscula");
-      if (!/[a-z]/.test(contrasena)) requisitos.push("una minúscula");
-      if (!/[0-9]/.test(contrasena)) requisitos.push("un número");
-      if (![...contrasena].some((caracter) => especiales.includes(caracter))) {
-        requisitos.push("un carácter especial");
-      }
+      const requisitos = requisitosContrasena(contrasena);
 
       if (requisitos.length) {
-        errores.contrasena = `La contraseña debe incluir ${requisitos.join(", ")}.`;
+        errores.contrasena = `Requisitos pendientes de la contraseña: ${requisitos.join(", ")}.`;
       }
       if (contrasena !== repetirContrasena) {
         errores.repetirContrasena = "Las contraseñas deben coincidir.";
@@ -457,7 +447,7 @@ export default function Registro({
                     name="contrasena"
                     type={mostrarContrasena ? "text" : "password"}
                     autoComplete="new-password"
-                    maxLength={12}
+                    maxLength={LONGITUD_MAXIMA_CONTRASENA}
                     required
                     aria-describedby={
                       erroresRegistro.contrasena
@@ -480,7 +470,7 @@ export default function Registro({
                   </button>
                 </div>
                 <small id="ayuda-contrasena">
-                  Usa entre 8 y 12 caracteres e incluye una mayúscula, una
+                  Usa entre 8 y 4096 caracteres e incluye una mayúscula, una
                   minúscula, un número y un carácter especial.
                 </small>
                 {mostrarError("contrasena")}
@@ -493,7 +483,7 @@ export default function Registro({
                     name="repetirContrasena"
                     type={mostrarRepeticion ? "text" : "password"}
                     autoComplete="new-password"
-                    maxLength={12}
+                    maxLength={LONGITUD_MAXIMA_CONTRASENA}
                     required
                     {...atributosError("repetirContrasena")}
                   />

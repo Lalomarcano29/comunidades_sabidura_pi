@@ -8,6 +8,7 @@ import {
 } from "firebase/auth";
 import { comprobarCorreoPerfil, ejecutarSolicitudAutenticada } from "../api.js";
 import { useAuth } from "../context/useAuth.js";
+import { LONGITUD_MAXIMA_CONTRASENA, requisitosContrasena } from "../politicaContrasena.js";
 import { auth } from "../firebase.js";
 
 const MENSAJES_FIREBASE = {
@@ -109,10 +110,10 @@ export default function CredencialesPerfil({ correoActual, onCerrarSesion }) {
         });
       } else {
         const politica = await validatePassword(auth, nuevoValor);
-        if (nuevoValor.length < 8 || nuevoValor.length > 12 || !politica.isValid) {
+        if (requisitosContrasena(nuevoValor).length > 0 || !politica.isValid) {
           setAviso({
             error: true,
-            texto: "Usa entre 8 y 12 caracteres e incluye una mayúscula, una minúscula, un número y un carácter especial.",
+            texto: "Usa entre 8 y 4096 caracteres e incluye una mayúscula, una minúscula, un número y un carácter especial.",
           });
           return;
         }
@@ -181,7 +182,7 @@ export default function CredencialesPerfil({ correoActual, onCerrarSesion }) {
                   name="nuevo"
                   etiqueta="nueva contraseña"
                   autoComplete="new-password"
-                  maxLength={12}
+                  maxLength={LONGITUD_MAXIMA_CONTRASENA}
                 />
               )}
             </div>
@@ -195,12 +196,12 @@ export default function CredencialesPerfil({ correoActual, onCerrarSesion }) {
                   name="confirmacion"
                   etiqueta="confirmación de contraseña"
                   autoComplete="new-password"
-                  maxLength={12}
+                  maxLength={LONGITUD_MAXIMA_CONTRASENA}
                 />
               )}
             </div>
             {!cambiandoCorreo && (
-              <p>Usa entre 8 y 12 caracteres, con mayúscula, minúscula, número y carácter especial.</p>
+              <p>Usa entre 8 y 4096 caracteres, con mayúscula, minúscula, número y carácter especial.</p>
             )}
             <button className="btn-primary" type="submit">
               {ocupado ? "Procesando…" : cambiandoCorreo ? "Enviar verificación" : "Actualizar contraseña"}
