@@ -99,6 +99,7 @@ from .services import (
     actualizar_taxonomia_admin,
     aprobar_organizacion,
     rechazar_organizacion,
+    editar_motivo_organizacion_rechazada,
     revocar_organizacion,
     generar_url_firmada,
     bloquear_actividad,
@@ -2046,6 +2047,17 @@ class AdminOrganizacionRechazarView(APIView):
         responses=respuestas_http({200: AdminOrganizacionListSerializer}),
     )
     def post(self, request, usuario_id):
+        return self._guardar(request, usuario_id, rechazar_organizacion)
+
+    @extend_schema(
+        summary="Editar el motivo de una solicitud rechazada (Admin)",
+        request=RechazarOrganizacionSerializer,
+        responses=respuestas_http({200: AdminOrganizacionListSerializer}),
+    )
+    def patch(self, request, usuario_id):
+        return self._guardar(request, usuario_id, editar_motivo_organizacion_rechazada)
+
+    def _guardar(self, request, usuario_id, guardar):
         try:
             oid = ObjectId(str(usuario_id))
         except (InvalidId, TypeError):
@@ -2055,7 +2067,7 @@ class AdminOrganizacionRechazarView(APIView):
         serializer.is_valid(raise_exception=True)
 
         try:
-            org = rechazar_organizacion(oid, request.user, serializer.validated_data["motivo"])
+            org = guardar(oid, request.user, serializer.validated_data["motivo"])
         except ElementoReportadoNoEncontrado as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_404_NOT_FOUND)
         except OrganizacionInvalida as exc:

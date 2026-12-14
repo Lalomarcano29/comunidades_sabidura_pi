@@ -1355,6 +1355,15 @@ export default function Actividades({
               )}
             </div>
           </div>
+          {!soloMisInscripciones && perfil?.rol === "admin" && (
+            <button
+              type="button"
+              className="perfil-btn-mini catalogo-acceso-admin"
+              onClick={() => navegar("/admin-panel")}
+            >
+              Panel de administración
+            </button>
+          )}
         </header>
 
         {(avisoExterno || mensajeAccion) && (
