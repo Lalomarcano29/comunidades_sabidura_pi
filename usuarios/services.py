@@ -1364,6 +1364,28 @@ def rechazar_organizacion(usuario_id, admin: Usuario, motivo: str) -> Usuario:
     return org
 
 
+def editar_motivo_organizacion_rechazada(usuario_id, admin: Usuario, motivo: str) -> Usuario:
+    from .models import VerificacionPublicador
+
+    org = _obtener_organizacion_o_error(usuario_id)
+    verificacion = org.verificacion_publicador
+    if not verificacion or verificacion.estado != VerificacionPublicador.Estado.RECHAZADA:
+        raise OrganizacionInvalida("Solo puedes editar el motivo de una solicitud rechazada.")
+
+    verificacion.revision_admin = RevisionAdmin(
+        admin_id=admin.pk,
+        fecha=timezone.now(),
+        observacion=motivo.strip(),
+    )
+    actualizadas = Usuario.objects.filter(
+        pk=org.pk,
+        verificacion_publicador__estado=VerificacionPublicador.Estado.RECHAZADA,
+    ).update(verificacion_publicador=verificacion)
+    if not actualizadas:
+        raise OrganizacionInvalida("La solicitud cambió de estado. Actualiza el detalle.")
+    return org
+
+
 def revocar_organizacion(usuario_id, admin: Usuario, motivo: str = "") -> Usuario:
     """Revoca el permiso de publicador de una organización devolviendo su rol a cliente."""
     from .models import VerificacionPublicador

@@ -23,6 +23,10 @@ import ChatActividad from "./ChatActividad.jsx";
 import PanelReportes from "./components/PanelReportes.jsx";
 import PanelDetalleReporte from "./components/PanelDetalleReporte.jsx";
 import PanelPerfilReportado from "./components/PanelPerfilReportado.jsx";
+import PanelDetalleOrganizacion from "./components/PanelDetalleOrganizacion.jsx";
+import PanelOrganizaciones from "./components/PanelOrganizaciones.jsx";
+import PanelTaxonomias from "./components/PanelTaxonomias.jsx";
+import PanelUsuarios from "./components/PanelUsuarios.jsx";
 
 function App() {
   const [correo, setCorreo] = useState("");
@@ -53,6 +57,10 @@ function App() {
       </Route>
       <Route path="*" element={<PaginaNoEncontrada />} />
       <Route element={<RutaAdmin />}>
+        <Route path="/admin-panel/organizaciones" element={<PanelOrganizaciones />} />
+        <Route path="/admin-panel/organizaciones/:id" element={<PanelDetalleOrganizacion />} />
+        <Route path="/admin-panel/taxonomias" element={<PanelTaxonomias />} />
+        <Route path="/admin-panel/usuarios" element={<PanelUsuarios />} />
         <Route path="/admin-panel/reportes" element={<PanelReportes />} />
         <Route path="/admin-panel/reportes/:reporteId" element={<PanelDetalleReporte />} />
         <Route
@@ -65,9 +73,11 @@ function App() {
             <main className="login-page inicio-sesion">
               <section className="login-container">
                 <h1>Panel de administración</h1>
-                <p className="login-subtitle">El panel está en desarrollo.</p>
                 <nav aria-label="Opciones de administración" className="admin-panel-enlaces">
+                  <Link to="/admin-panel/organizaciones">Organizaciones</Link>
                   <Link to="/admin-panel/reportes">Ver reportes</Link>
+                  <Link to="/admin-panel/usuarios">Usuarios</Link>
+                  <Link to="/admin-panel/taxonomias">Taxonomías</Link>
                   <Link to="/actividades">Volver al catálogo</Link>
                 </nav>
               </section>

@@ -786,6 +786,10 @@
   flex-shrink: 0;
 }
 
+.catalogo-acceso-admin {
+  margin-top: 12px;
+}
+
 .perfil-btn-mini {
   min-height: 36px;
   padding: 6px 12px;
@@ -1273,4 +1277,63 @@ dialog::backdrop {
 .perfil-organizador-resumen {
   grid-column: 1 / -1;
   min-width: 0;
+}
+
+.inicio-sesion .login-container.usuarios-panel {
+  max-width: 1120px;
+  background-size: min(100%, 390px) auto;
+}
+
+.usuarios-panel form {
+  margin-block: 16px;
+}
+
+.usuarios-tabla-scroll {
+  margin-block: 16px;
+  overflow-x: auto;
+  border: 1px solid #ced8cf;
+  border-radius: 12px;
+  background-color: #fffdf8;
+}
+
+.usuarios-tabla-scroll:focus-visible {
+  outline: 2px solid #185b46;
+  outline-offset: 2px;
+}
+
+.usuarios-tabla {
+  width: 100%;
+  min-width: 48rem;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.usuarios-tabla th,
+.usuarios-tabla td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #ced8cf;
+}
+
+.usuarios-tabla tbody th,
+.usuarios-tabla tbody td:nth-child(2) {
+  overflow-wrap: anywhere;
+}
+
+.usuarios-tabla :is(th, td):nth-child(n + 4) {
+  white-space: nowrap;
+}
+
+.usuarios-tabla thead {
+  color: #185b46;
+  background-color: #eff2e9;
+}
+
+.usuarios-tabla tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.detalle-organizacion h2 {
+  color: #185b46;
+  margin-block: 16px 8px;
+  overflow-wrap: anywhere;
 }
