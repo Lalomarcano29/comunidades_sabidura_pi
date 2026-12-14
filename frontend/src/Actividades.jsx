@@ -1715,10 +1715,11 @@ export default function Actividades({
               </section>
             ) : (
               <div className="catalogo-grid">
-                {actividadesFiltradas.map((act) => (
+                {actividadesFiltradas.map((act, indice) => (
                   <TarjetaActividad
                     key={act.id}
                     actividad={act}
+                    cargaPrioritaria={indice === 0}
                     onSeleccionar={(item) => {
                       setMensajeAccion("");
                       setErrorAccion(false);
