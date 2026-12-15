@@ -1,3 +1,4 @@
+import { fechaNacimientoISO } from "./utils/fechaNacimiento.js";
 import { useRef, useState } from "react";
 import { createUserWithEmailAndPassword } from "firebase/auth";
 import { LONGITUD_MAXIMA_CONTRASENA, requisitosContrasena } from "./politicaContrasena.js";
@@ -93,7 +94,15 @@ export default function Registro({
         return;
       }
 
-      const fechaNacimiento = datos.get("fechaNacimiento");
+      const fechaNacimiento = fechaNacimientoISO(
+        datos.get("nacimientoDia"),
+        datos.get("nacimientoMes"),
+        datos.get("nacimientoAnio"),
+      );
+      if (!fechaNacimiento) {
+        setErroresRegistro({ fechaNacimiento: "Ingresa una fecha de nacimiento válida." });
+        return;
+      }
       const [anio, mes, dia] = fechaNacimiento.split("-").map(Number);
       const mesActual = hoy.getMonth() + 1;
       const diaActual = hoy.getDate();
@@ -325,15 +334,28 @@ export default function Registro({
                 {mostrarError("apellidos")}
               </div>
 
-              <div className="form-field">
-                <label htmlFor="registro-fecha">Fecha de nacimiento</label>
-                <input
-                  id="registro-fecha"
-                  name="fechaNacimiento"
-                  type="date"
-                  required
-                  {...atributosError("fechaNacimiento")}
-                />
+              <div role="group" aria-labelledby="registro-nacimiento">
+                <p id="registro-nacimiento">Fecha de nacimiento</p>
+                {[
+                  { parte: "Dia", etiqueta: "Día", ejemplo: "15", patron: "[0-9]{1,2}", largo: 2 },
+                  { parte: "Mes", etiqueta: "Mes", ejemplo: "06", patron: "[0-9]{1,2}", largo: 2 },
+                  { parte: "Anio", etiqueta: "Año", ejemplo: "1956", patron: "[0-9]{4}", largo: 4 },
+                ].map(({ parte, etiqueta, ejemplo, patron, largo }) => (
+                  <div key={parte} className="form-field">
+                    <label htmlFor={`registro-nacimiento-${parte}`}>{etiqueta}</label>
+                    <input
+                      id={`registro-nacimiento-${parte}`}
+                      name={`nacimiento${parte}`}
+                      type="text"
+                      inputMode="numeric"
+                      pattern={patron}
+                      maxLength={largo}
+                      placeholder={ejemplo}
+                      required
+                      {...atributosError("fechaNacimiento")}
+                    />
+                  </div>
+                ))}
                 {mostrarError("fechaNacimiento")}
               </div>
             </>
