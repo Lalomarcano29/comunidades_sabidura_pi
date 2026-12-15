@@ -120,6 +120,7 @@ export default function Actividades({
   const [busqueda, setBusqueda] = useState("");
   const [categoriaSeleccionada, setCategoriaSeleccionada] = useState("todas");
   const [comunaFiltro, setComunaFiltro] = useState("");
+  const [filtroAplicado, setFiltroAplicado] = useState({ comuna: "", cercania: false });
   const [orden, setOrden] = useState("recientes");
 
   const [modoCercania, setModoCercania] = useState(false);
@@ -279,6 +280,7 @@ export default function Actividades({
 
         if (signal?.aborted) return;
 
+        setFiltroAplicado({ comuna: comunaParam.trim(), cercania: usarCercania });
         setCategorias(Array.isArray(listaCategorias) ? listaCategorias : []);
         setActividades(Array.isArray(listaActividades) ? listaActividades : []);
       } catch (error) {
@@ -1505,7 +1507,8 @@ export default function Actividades({
           )
         ) : (
           <>
-            <section className="perfil-tarjeta">
+            <details className="perfil-tarjeta">
+              <summary>Filtros de actividades</summary>
               <form
                 onSubmit={manejarAplicarFiltros}
                 className="perfil-bloque-stack"
@@ -1673,7 +1676,7 @@ export default function Actividades({
                   </button>
                 </div>
               </form>
-            </section>
+            </details>
 
             {mensajeError && (
               <div className="perfil-bloque-stack">
@@ -1698,21 +1701,25 @@ export default function Actividades({
                 <p className="tarjeta-subtitulo">Cargando actividades…</p>
               </section>
             ) : actividadesFiltradas.length === 0 ? (
-              <section className="perfil-tarjeta">
-                <h2 className="tarjeta-titulo">
-                  No se encontraron actividades
-                </h2>
-                <p className="tarjeta-subtitulo">
-                  Prueba con otro término de búsqueda, categoría o comuna.
-                </p>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={limpiarFiltros}
-                >
-                  Limpiar filtros
-                </button>
-              </section>
+              !mensajeError && (
+                <section className="perfil-tarjeta" role="status">
+                  <h2 className="tarjeta-titulo">
+                    {filtroAplicado.comuna
+                      ? `No hay talleres en ${filtroAplicado.comuna}`
+                      : "No se encontraron actividades"}
+                  </h2>
+                  {(filtroAplicado.comuna || filtroAplicado.cercania ||
+                    busqueda.trim() || categoriaSeleccionada !== "todas") && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={limpiarFiltros}
+                    >
+                      Quitar filtro
+                    </button>
+                  )}
+                </section>
+              )
             ) : (
               <div className="catalogo-grid">
                 {actividadesFiltradas.map((act, indice) => (
