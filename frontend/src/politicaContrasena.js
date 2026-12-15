@@ -5,7 +5,7 @@ export function requisitosContrasena(contrasena) {
   const requisitos = [];
 
   if (contrasena.length < 8 || contrasena.length > LONGITUD_MAXIMA_CONTRASENA) {
-    requisitos.push("entre 8 y 4096 caracteres");
+    requisitos.push("al menos 8 caracteres");
   }
   if (!/[A-Z]/.test(contrasena)) requisitos.push("una mayúscula");
   if (!/[a-z]/.test(contrasena)) requisitos.push("una minúscula");
