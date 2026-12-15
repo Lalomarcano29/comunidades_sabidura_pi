@@ -50,6 +50,7 @@ export default function TarjetaActividad({
   actividad,
   onSeleccionar,
   children,
+  cargaPrioritaria = false,
 }) {
   const titulo = actividad?.titulo || "Actividad comunitaria";
 
@@ -110,6 +111,7 @@ export default function TarjetaActividad({
       >
         <img
           src={imagenSrc}
+          loading={cargaPrioritaria ? "eager" : "lazy"}
           alt={titulo}
           className="tarjeta-actividad-portada"
         />
