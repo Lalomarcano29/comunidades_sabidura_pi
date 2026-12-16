@@ -767,7 +767,7 @@ class ActividadListCreateView(APIView):
 
         comuna = normalizar_comuna(request.query_params.get("comuna", ""))
         if comuna:
-            filtros["ubicacion__comuna"] = comuna
+            filtros["ubicacion__comuna__iexact"] = comuna
 
         actividades = Actividad.objects.filter(**filtros).order_by("horario__inicio")
 
