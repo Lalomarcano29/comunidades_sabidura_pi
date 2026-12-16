@@ -1,4 +1,5 @@
 import logging
+import re
 import unicodedata
 
 from bson import ObjectId
@@ -1263,7 +1264,10 @@ class ActividadesCercanasView(APIView):
             "horario.inicio": {"$gt": timezone.now()}
         }
         if comuna:
-            query_match["ubicacion.comuna"] = comuna
+            query_match["ubicacion.comuna"] = {
+                "$regex": rf"^{re.escape(comuna)}$",
+                "$options": "i",
+            }
 
         # Pipeline de agregación: filtro, cálculo de distancia esférica y ordenamiento
         pipeline = [
