@@ -113,7 +113,7 @@ export default function CredencialesPerfil({ correoActual, onCerrarSesion }) {
         if (requisitosContrasena(nuevoValor).length > 0 || !politica.isValid) {
           setAviso({
             error: true,
-            texto: "Usa entre 8 y 4096 caracteres e incluye una mayúscula, una minúscula, un número y un carácter especial.",
+            texto: "Usa al menos 8 caracteres e incluye una mayúscula, una minúscula, un número y un carácter especial.",
           });
           return;
         }
@@ -201,7 +201,7 @@ export default function CredencialesPerfil({ correoActual, onCerrarSesion }) {
               )}
             </div>
             {!cambiandoCorreo && (
-              <p>Usa entre 8 y 4096 caracteres, con mayúscula, minúscula, número y carácter especial.</p>
+              <p>Usa al menos 8 caracteres e incluye una mayúscula, una minúscula, un número y un carácter especial.</p>
             )}
             <button className="btn-primary" type="submit">
               {ocupado ? "Procesando…" : cambiandoCorreo ? "Enviar verificación" : "Actualizar contraseña"}

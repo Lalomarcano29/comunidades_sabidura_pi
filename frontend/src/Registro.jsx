@@ -52,14 +52,10 @@ export default function Registro({
       return;
     }
     const correo = datos.get("correo").trim();
-    const telefono = String(datos.get("telefono") ?? "");
+    const telefono = String(datos.get("telefono") ?? "").trim();
     const contrasena = String(datos.get("contrasena") ?? "");
     const repetirContrasena = String(datos.get("repetirContrasena") ?? "");
     const errores = {};
-
-    if (telefono && !/^\+56\(9\) [0-9]{8}$/.test(telefono)) {
-      errores.telefono = "Ingresa el teléfono con el formato +56(9) XXXXXXXX.";
-    }
 
     if (!tokenInicial && !usuarioPendiente) {
       const repetirCorreo = String(datos.get("repetirCorreo") ?? "").trim();
@@ -420,8 +416,8 @@ export default function Registro({
               name="telefono"
               type="tel"
               autoComplete="tel"
-              maxLength={15}
-              placeholder="+56(9) XXXXXXXX"
+              maxLength={20}
+              placeholder="Ej.: 912345678"
               {...atributosError("telefono")}
             />
             {mostrarError("telefono")}
@@ -492,7 +488,7 @@ export default function Registro({
                   </button>
                 </div>
                 <small id="ayuda-contrasena">
-                  Usa entre 8 y 4096 caracteres e incluye una mayúscula, una
+                  Usa al menos 8 caracteres e incluye una mayúscula, una
                   minúscula, un número y un carácter especial.
                 </small>
                 {mostrarError("contrasena")}
